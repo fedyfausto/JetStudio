@@ -14,6 +14,7 @@ const Document := preload("res://scripts/scene_document.gd")
 const Style := preload("res://scripts/theme.gd")
 const Icons := preload("res://scripts/icons.gd")
 const SpinSlider := preload("res://scripts/spin_slider.gd")
+const TilePalette := preload("res://scripts/tile_palette.gd")
 
 static var folded := {}
 # absolute path -> {mtime, texture, size}
@@ -319,6 +320,23 @@ func _row(parent: VBoxContainer, text: String, tooltip: String, editor: Control,
 
 func _propertyRow(parent: VBoxContainer, prop: Dictionary):
 	var key := str(prop.key)
+
+	#edited elsewhere (the tile palette's collision mode)
+	if prop.type == "hidden": return
+
+	#a TileMapLayer's cells: the tile palette, the Inspector's whole width
+	if prop.type == "tiles":
+		var palette := TilePalette.new()
+		palette.resolvePath = resolvePath
+		palette.importedSize = importedSize
+		palette.read_only = read_only
+		parent.add_child(palette)
+		palette.setNode(node)
+		palette.edited.connect(func(paletteKey, value, final): property_edited.emit(paletteKey, value, final))
+		_updaters[key] = func(_v): palette.setNode(node)
+		_rows.append({"text": "tiles cells tile_set palette " + key, "row": palette})
+		return
+
 	var editor := _makeEditor(prop, node.get(key, prop.default), func(value, final): property_edited.emit(key, value, final))
 	_row(parent, Document.labelFor(prop), str(prop.get("tooltip", "")), editor.control, key, prop.type in ["vector3", "vector2", "text"])
 	_updaters[key] = editor.update

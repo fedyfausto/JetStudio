@@ -2427,7 +2427,7 @@ void canvasTests(){
     Description back;
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[1].mirror_h && back.nodes[1].mirror_v
           && back.nodes[1].blend_mode == CanvasBlend::Multiply && back.nodes[2].black_border && back.nodes[2].water_far_edge
-          && bytes[4] == 20, "the package (v20) keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
+          && bytes[4] == 21, "the package (v20 and later) keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
 }
 
 void waterTests(){
@@ -2496,6 +2496,249 @@ void blendTests(){
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[3].shading == Shading::Multiply, "the package keeps the blend shading");
 }
 
+
+// TileMapLayer: a grid of atlas tiles drawn as one canvas item, painted from scripts like Godot's.
+void tilemapTests(){
+    std::string error;
+    //a 4x2 atlas of two 2x2 tiles: tile 0 is red then green, tile 1 is blue.
+    const uint32_t red = 0xff0000ff, green = 0xff00ff00, blue = 0xffff0000;
+    const std::vector<uint32_t> rgba = {red, green, blue, blue, red, green, blue, blue};
+    TextureAsset atlas;
+    check(makeTexture("res://tiles.png", 4, 2, reinterpret_cast<const uint8_t*>(rgba.data()), atlas, error), "tile atlas converts");
+    const uint16_t r565 = rgb565(0xff0000), g565 = rgb565(0x00ff00), b565 = rgb565(0x0000ff);
+    auto at = [](Runtime& r, int x, int y){ r.render(); return r.pixels()[size_t(y) * size_t(r.width()) + size_t(x)]; };
+
+    NodeExtras grid;
+    grid.tileW = grid.tileH = 2;
+    check(setTile(grid, 0, 0, 1) && setTile(grid, 2, 1, 0) && setTile(grid, -1, -1, 1), "cells are set, the grid grows");
+    check(grid.cellsX == -1 && grid.cellsY == -1 && grid.cellsW == 4 && grid.cellsH == 3 && grid.cells.size() == 12,
+          "the grid is the rectangle around the painted cells");
+    check(tileAt(grid, 0, 0) == 1 && tileAt(grid, 2, 1) == 0 && tileAt(grid, -1, -1) == 1 && tileAt(grid, 1, 0) == -1 && tileAt(grid, 99, 99) == -1,
+          "cells read back, empty and outside ones are -1");
+    check(tileColumns(grid, atlas) == 2 && tileCount(grid, atlas) == 2, "the atlas has 2 tiles");
+    {
+        NodeExtras big;
+        check(setTile(big, 0, 0, 0) && !setTile(big, 300, 300, 0) && big.cellsW == 1, "a grid past 65536 cells is refused and left as it was");
+    }
+
+    Description d;
+    d.nodes.push_back(node(1, -1, NodeType::Node2D, "World"));
+    auto layer = node(2, 0, NodeType::TileMapLayer, "Ground");
+    layer.texture = 0; layer.color = 0xffffff; layer.position = {10, 20, 0};
+    layer.extras() = grid;
+    d.nodes.push_back(layer);
+    d.textures.push_back(atlas);
+    Runtime r;
+    check(r.load(d, error), "a TileMapLayer scene loads");
+    check(at(r, 10, 20) == b565 && at(r, 11, 21) == b565, "cell (0, 0) shows tile 1 at the layer's position");
+    check(at(r, 14, 22) == r565 && at(r, 15, 23) == g565, "cell (2, 1) shows tile 0");
+    check(at(r, 12, 20) != b565 && at(r, 12, 20) != r565, "empty cells are not drawn");
+    check(at(r, 8, 18) == b565 && at(r, 9, 19) == b565, "negative map coordinates are drawn left of and above the origin");
+
+    //scaled 3x: cell (2, 1) spans 10 + 12..17 on x
+    {
+        Description scaled = d;
+        scaled.nodes[1].scale = {3, 3, 1};
+        Runtime s;
+        check(s.load(scaled, error) && at(s, 22, 26) == r565 && at(s, 26, 26) == g565, "a scaled TileMapLayer scales its tiles");
+    }
+
+    //the editor's 2D view picks a layer only where a tile is
+    r.set_editor_canvas(true, 1, {});
+    frame(r);
+    check(r.pick(10, 20) == 2 && r.pick(12, 20) != 2, "picking a TileMapLayer hits its tiles, not the gaps");
+    r.set_editor_canvas(false);
+
+    //bad data is refused
+    {
+        Description bad = d;
+        bad.nodes[1].extras().cells.pop_back();
+        Runtime b;
+        check(!b.load(bad, error), "cells that do not fill the grid are refused");
+        bad = d;
+        bad.nodes[1].extras().tileW = 0;
+        check(!b.load(bad, error), "a zero tile size is refused");
+    }
+
+    //the package keeps the tiles
+    {
+        const auto bytes = encode_pack(d, error);
+        Description back;
+        check(!bytes.empty() && decode_pack(bytes.data(), bytes.size(), back, error), "a TileMapLayer scene packs");
+        const NodeExtras& e = back.nodes[1].more();
+        check(back.nodes[1].type == NodeType::TileMapLayer && e.tileW == 2 && e.tileH == 2 && e.cellsX == -1 && e.cellsY == -1
+              && e.cellsW == 4 && e.cellsH == 3 && e.cells == grid.cells, "tile size and cells survive the package");
+        Runtime p;
+        check(p.load(back, error) && at(p, 14, 22) == r565, "the unpacked layer draws the same");
+    }
+
+    //scripts: Godot's set_cell / get_cell_* / erase_cell / local_to_map / map_to_local / get_used_cells / clear
+    {
+        Description s = d;
+        s.nodes[1].script = 0;
+        s.scripts.push_back({"res://ground.jet",
+            "extends TileMapLayer\nfunc _ready():\n"
+            "\tset_cell(Vector2(5, 0), 0, Vector2(1, 0))\n"
+            "\tprint(\"atlas \", get_cell_atlas_coords(Vector2(5, 0)), \" \", get_cell_source_id(Vector2(5, 0)), \" \", get_cell_source_id(Vector2(4, 0)))\n"
+            "\tprint(\"map \", local_to_map(Vector2(5, 3)), \" \", map_to_local(Vector2(1, 1)))\n"
+            "\terase_cell(Vector2(0, 0))\n"
+            "\tprint(\"used \", get_used_cells().size())\n", {}});
+        Runtime play;
+        check(startScene(play, s), "a scripted TileMapLayer starts");
+        play.update(1.0f / 60);
+        const auto log = runLog(play);
+        auto has = [&](const std::string& text){ return std::find_if(log.begin(), log.end(), [&](const std::string& l){ return l.find(text) != std::string::npos; }) != log.end(); };
+        check(has("atlas (1.0, 0.0) 0 -1"), "set_cell paints an atlas tile; get_cell_atlas_coords and get_cell_source_id read it");
+        check(has("map (2.0, 1.0) (3.0, 3.0)"), "local_to_map and map_to_local convert with the tile size");
+        check(has("used 3"), "erase_cell empties a cell; get_used_cells lists the painted ones");
+        check(at(play, 20, 20) == b565 && at(play, 10, 20) != b565, "cells set from scripts are drawn");
+    }
+}
+
+
+// TileMapLayer collision: solid and one-way atlas tiles collide like a StaticBody2D, without snagging on seams.
+void tileCollisionTests(){
+    std::string error;
+    //a 32x16 atlas: tile 0 solid, tile 1 one-way
+    std::vector<uint32_t> rgba(32 * 16, 0xff808080u);
+    TextureAsset atlas;
+    check(makeTexture("res://tiles.png", 32, 16, reinterpret_cast<const uint8_t*>(rgba.data()), atlas, error), "collision atlas converts");
+    auto shape2d = [](CollisionKind kind, Vec3 size, float radius = 10, float height = 30){
+        NodeDesc n = node(0, 0, NodeType::CollisionShape2D, "Shape");
+        n.extras().collision = kind; n.extras().boxSize = size; n.extras().radius = radius; n.extras().height = height;
+        return n;
+    };
+    //16 px tiles at the origin; the floor's row 25 has its top at y = 400, from x = -320 to 336
+    auto tileScene = [&](){
+        Description d;
+        d.nodes.push_back(node(1, -1, NodeType::Node2D, "World"));
+        auto layer = node(2, 0, NodeType::TileMapLayer, "Ground");
+        layer.texture = 0; layer.color = 0xffffff;
+        layer.extras().tileShapes = {TileSolid, TileOneWay};
+
+        for(int x = -20; x <= 20; ++x) setTile(layer.extras(), x, 25, 0);
+
+        d.nodes.push_back(layer);
+        d.textures.push_back(atlas);
+        return d;
+    };
+    const char* walker = "extends CharacterBody2D\n@export var jump := 0.0\n@export var speed := 60.0\n"
+        "func _ready():\n\tvelocity.y = -jump\n"
+        "func _physics_process(delta):\n\tvelocity.y += 980 * delta\n\tvelocity.x = speed\n\tmove_and_slide()\n";
+    auto addWalker = [&](Description& d, Vec3 at, double jump, double speed){
+        const int c = addBody(d, 10, NodeType::CharacterBody2D, "Player", at, shape2d(CollisionKind::Capsule, {20, 20, 0}, 10, 30));
+        d.scripts.push_back({"res://walker.jet", walker, {}});
+        d.nodes[size_t(c)].script = int32_t(d.scripts.size()) - 1;
+        d.nodes[size_t(c)].overrides.push_back({"jump", jetscript::Value(jump)});
+        d.nodes[size_t(c)].overrides.push_back({"speed", jetscript::Value(speed)});
+        return c;
+    };
+
+    {
+        Description d = tileScene();
+        addBody(d, 10, NodeType::RigidBody2D, "Ball", {0, -50, 0}, shape2d(CollisionKind::Sphere, {20, 20, 0}, 10));
+        Runtime r;
+        check(startScene(r, d), "a ball over a tile floor starts");
+        simulate(r, 4);
+        check(std::abs(positionOf(r, 10).y - 390) < 1.5f && std::abs(positionOf(r, 10).x) < 1, "a RigidBody2D rests on solid tiles");
+    }
+    {
+        Description d = tileScene();
+        addWalker(d, {0, 300, 0}, 0, 60);
+        Runtime r;
+        check(startScene(r, d), "a character over a tile floor starts");
+        simulate(r, 2);
+        check(std::abs(positionOf(r, 10).y - 385) < 1 && std::abs(positionOf(r, 10).x - 120) < 4,
+              "a CharacterBody2D walks across tile seams without catching on them");
+    }
+    for(float speed : {60.0f, 400.0f}){
+        //a rectangle, the shape most prone to catching on the edges between tiles
+        Description d = tileScene();
+        const int c = addWalker(d, {0, 300, 0}, 0, speed);
+        d.nodes[size_t(c) + 1].extras().collision = CollisionKind::Box;
+        d.nodes[size_t(c) + 1].extras().boxSize = {20, 30, 0};
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 0.75f);
+        check(std::abs(positionOf(r, 10).y - 385) < 1 && std::abs(positionOf(r, 10).x - speed * 0.75f) < speed * 0.05f + 2,
+              speed < 100 ? "a rectangle body slides across tile seams" : "a fast rectangle body slides across tile seams");
+    }
+    {
+        Description d = tileScene();
+
+        for(int y = 20; y < 25; ++y) setTile(d.nodes[1].extras(), 10, y, 0);
+
+        addWalker(d, {0, 385, 0}, 0, 60);
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 4);
+        check(std::abs(positionOf(r, 10).x - 150) < 1.5f && std::abs(positionOf(r, 10).y - 385) < 1, "a wall of tiles stops the character");
+    }
+    //a row of tiles at y = 304 under the jump: one-way lets it through and holds the landing, solid stops it
+    for(int tile : {1, 0}){
+        Description d = tileScene();
+
+        for(int x = -5; x <= 5; ++x) setTile(d.nodes[1].extras(), x, 19, tile);
+
+        addWalker(d, {0, 385, 0}, 600, 0);
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 2);
+        const float y = positionOf(r, 10).y;
+        check(tile == 1 ? std::abs(y - 289) < 1 : std::abs(y - 385) < 1,
+              tile == 1 ? "a one-way tile lets a jump through and holds the landing" : "a solid tile above stops the jump");
+    }
+    {
+        Description d = tileScene();
+        d.nodes[1].extras().tileCollision = false;
+        addBody(d, 10, NodeType::RigidBody2D, "Ball", {0, -50, 0}, shape2d(CollisionKind::Sphere, {20, 20, 0}, 10));
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 2);
+        check(positionOf(r, 10).y > 500, "with collision_enabled off the tiles do not collide");
+    }
+    {
+        Description d = tileScene();
+        d.nodes[1].extras().collision_layer = 2;
+        d.nodes[1].extras().collision_mask = 2;
+        addBody(d, 10, NodeType::RigidBody2D, "Ball", {0, -50, 0}, shape2d(CollisionKind::Sphere, {20, 20, 0}, 10));
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 2);
+        check(positionOf(r, 10).y > 500, "collision layers and masks apply to tiles");
+    }
+    //an Area2D on the floor sees the layer as a body; a script erases the tiles under a resting ball, which falls
+    {
+        Description d = tileScene();
+        const int zone = addBody(d, 20, NodeType::Area2D, "Zone", {100, 400, 0}, shape2d(CollisionKind::Box, {40, 20, 0}));
+        addBody(d, 10, NodeType::RigidBody2D, "Ball", {0, 300, 0}, shape2d(CollisionKind::Sphere, {20, 20, 0}, 10));
+        d.scripts.push_back({"res://zone.jet", "extends Area2D\nfunc _on_body_entered(body):\n\tprint(\"in \", body.name)\n", {}});
+        d.scripts.push_back({"res://ground.jet", "extends TileMapLayer\nvar frames := 0\nfunc _physics_process(delta):\n"
+            "\tframes += 1\n\tif frames == 120:\n\t\tprint(\"enabled \", collision_enabled)\n"
+            "\t\tfor x in range(-2, 2):\n\t\t\terase_cell(Vector2(x, 25))\n", {}});
+        d.nodes[size_t(zone)].script = 0;
+        d.nodes[1].script = 1;
+        Runtime r;
+        startScene(r, d);
+        simulate(r, 1.5f);
+        const float resting = positionOf(r, 10).y;
+        simulate(r, 1);
+        const auto log = runLog(r);
+        check(std::find(log.begin(), log.end(), "in Ground") != log.end(), "an Area2D detects a TileMapLayer as a body");
+        check(std::find(log.begin(), log.end(), "enabled true") != log.end(), "collision_enabled is readable from scripts");
+        check(std::abs(resting - 390) < 1.5f && positionOf(r, 10).y > 450, "erasing the tiles under a resting body lets it fall");
+    }
+    //the package keeps the tile collision
+    {
+        Description d = tileScene();
+        d.nodes[1].extras().tileCollision = false;
+        const auto bytes = encode_pack(d, error);
+        Description back;
+        check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[1].more().tileShapes == d.nodes[1].more().tileShapes
+              && !back.nodes[1].more().tileCollision, "the package keeps the tile collision");
+    }
+}
+
 int main(int argc, char** argv){
     std::string error;
     bytecodeTests();
@@ -2508,6 +2751,8 @@ int main(int argc, char** argv){
     memoryTests();
     instancingTests();
     twodTests();
+    tilemapTests();
+    tileCollisionTests();
     physics2dTests();
     signalTests();
     tweenTests();

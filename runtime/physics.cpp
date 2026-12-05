@@ -348,6 +348,11 @@ namespace jetstudio{
         n.editMotion().stillTime = 0;
     }
 
+    void Runtime::wakeBodies(){
+        for(int32_t i : collisionObjects_)
+            if(physics::isRigid(nodes_[size_t(i)].d.type)) wake(nodes_[size_t(i)]);
+    }
+
     namespace{
         // A one-way shape stops only what comes down onto its up side (local -y), no deeper than it just moved:
         // a body jumping up through it, or already inside it, passes.
@@ -355,6 +360,105 @@ namespace jetstudio{
             const Vec3 up = -platform.axes.column(1);
             const float down = -motion.dot(up);
             return c.normal.dot(up) > 0.5f && down >= 0 && c.depth <= down + 1;
+        }
+    }
+
+    void Runtime::tileContacts(const physics::Shape& a, Vec3 motion, bool area, std::vector<physics::TileHit>& out) const{
+        out.clear();
+
+        if(!a.flat) return;
+
+        for(size_t i = 0; i < nodes_.size(); ++i){
+            const Live& layer = nodes_[i];
+
+            if(layer.d.type != NodeType::TileMapLayer || layer.freed || !layer.inTree) continue;
+
+            const NodeExtras& e = layer.d.more();
+
+            if(!e.tileCollision || e.cells.empty() || e.tileShapes.empty()) continue;
+
+            if(area ? !(a.mask & e.collision_layer) : !((a.mask & e.collision_layer) || (e.collision_mask & a.layer))) continue;
+
+            //the shape's bounds in layer pixels, then the cells under them
+            const Transform inverse = layer.world.inverse();
+            float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
+
+            for(int k = 0; k < 4; ++k){
+                const Vec3 p = inverse.xform({k & 1 ? a.hi.x : a.lo.x, k & 2 ? a.hi.y : a.lo.y, 0});
+                lo[0] = std::min(lo[0], p.x); lo[1] = std::min(lo[1], p.y);
+                hi[0] = std::max(hi[0], p.x); hi[1] = std::max(hi[1], p.y);
+            }
+
+            if(!(lo[0] <= hi[0]) || !(lo[1] <= hi[1])) continue;
+
+            const float tw = e.tileW, th = e.tileH;
+            const int64_t x0 = std::max<int64_t>(e.cellsX, int64_t(std::floor(std::max(lo[0] / tw, -1e9f))));
+            const int64_t y0 = std::max<int64_t>(e.cellsY, int64_t(std::floor(std::max(lo[1] / th, -1e9f))));
+            const int64_t x1 = std::min<int64_t>(int64_t(e.cellsX) + e.cellsW - 1, int64_t(std::floor(std::min(hi[0] / tw, 1e9f))));
+            const int64_t y1 = std::min<int64_t>(int64_t(e.cellsY) + e.cellsH - 1, int64_t(std::floor(std::min(hi[1] / th, 1e9f))));
+            auto shapeAt = [&](int64_t x, int64_t y) -> uint8_t {
+                const int tile = tileAt(e, int(std::clamp<int64_t>(x, -MaxTileCoord - 1, MaxTileCoord + 1)),
+                                        int(std::clamp<int64_t>(y, -MaxTileCoord - 1, MaxTileCoord + 1)));
+                return tile >= 0 && size_t(tile) < e.tileShapes.size() ? e.tileShapes[size_t(tile)] : uint8_t(TileEmpty);
+            };
+            const Basis toLocal = layer.world.basis.orthonormalized().transposed();
+
+            for(int64_t y = y0; y <= y1; ++y){
+                for(int64_t x = x0; x <= x1; ++x){
+                    const uint8_t kind = shapeAt(x, y);
+
+                    if(kind == TileEmpty) continue;
+
+                    physics::Shape cell;
+                    cell.kind = CollisionKind::Box;
+                    cell.flat = true;
+                    cell.oneWay = kind == TileOneWay;
+                    cell.size = {tw, th, 1};
+                    Transform at = layer.world;
+                    at.origin = layer.world.xform({(float(x) + 0.5f) * tw, (float(y) + 0.5f) * th, 0});
+                    physics::place(cell, at);
+                    physics::Contact c;
+
+                    if(!physics::overlapBounds(a, cell) || !physics::collide(a, cell, c)) continue;
+
+                    if(area){
+                        out.push_back({c, int(i)});
+                        break;
+                    }
+
+                    //the face the contact pushes through, in layer axes: (dx, dy) points to the neighbour behind it
+                    const Vec3 n = toLocal.xform(c.normal);
+                    const int dx = std::abs(n.x) >= std::abs(n.y) ? (n.x > 0 ? 1 : -1) : 0, dy = dx ? 0 : (n.y > 0 ? 1 : -1);
+
+                    if(cell.oneWay){
+                        //only the top, and only when nothing solid sits on it
+                        if(dy != -1 || shapeAt(x, y - 1) == TileSolid || !oneWayBlocks(cell, c, motion)) continue;
+                    } else if(shapeAt(x + dx, y + dy) == TileSolid){
+                        //a face between two solid tiles: out through the shallowest open face instead (no snagging on seams)
+                        const float left = float(x) * tw, top = float(y) * th;
+                        const float depths[4] = {hi[0] - left, left + tw - lo[0], hi[1] - top, top + th - lo[1]};
+                        const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                        int best = -1;
+
+                        for(int k = 0; k < 4; ++k)
+                            if(depths[k] > 0 && shapeAt(x + dirs[k][0], y + dirs[k][1]) != TileSolid && (best < 0 || depths[k] < depths[best])) best = k;
+
+                        if(best < 0) continue;
+
+                        const Vec3 push = layer.world.basis.xform({dirs[best][0] * depths[best], dirs[best][1] * depths[best], 0});
+                        const float length = push.length();
+
+                        if(!(length > 0)) continue;
+
+                        c.normal = push * (1.0f / length);
+                        c.depth = length;
+                    }
+
+                    out.push_back({c, int(i)});
+                }
+
+                if(area && !out.empty() && out.back().layer == int(i)) break;
+            }
         }
     }
 
@@ -377,6 +481,17 @@ namespace jetstudio{
 
                 best = c;
                 other = b.body;
+            }
+
+            //the TileMapLayers' solid cells
+            std::vector<physics::TileHit> hits;
+            tileContacts(a, motion, false, hits);
+
+            for(const auto& hit : hits){
+                if(hit.contact.depth <= best.depth) continue;
+
+                best = hit.contact;
+                other = hit.layer;
             }
         }
 
@@ -523,6 +638,7 @@ namespace jetstudio{
         }
 
         auto& shapes = physics_->shapes;
+        std::vector<physics::TileHit> tileHits;
 
         for(int iteration = 0; iteration < 4; ++iteration){
             for(size_t k = 0; k < shapes.size(); ++k){
@@ -538,21 +654,9 @@ namespace jetstudio{
                 const physics::Space& space = physics::spaceOf(a.owner);
                 const float unit = space.unit;
 
-                for(size_t m = 0; m < shapes.size(); ++m){
-                    const physics::Shape& b = shapes[m];
-
-                    if(b.body == int(i) || physics::isArea(b.owner) || !physics::masksMatch(a, b) || !physics::overlapBounds(a, b)) continue;
-
-                    Live& o = nodes_[size_t(b.body)];
-
-                    if(o.freed) continue;
-
-                    physics::Contact c;
-
-                    if(!physics::collide(a, b, c)) continue;
-
-                    if(b.oneWay && !oneWayBlocks(b, c, r.motion().velocity * dt)) continue;
-
+                //the contact's answer: separate, bounce and rub, and roll circles. other is a body or a TileMapLayer.
+                auto respond = [&](int otherBody, const physics::Contact& c){
+                    Live& o = nodes_[size_t(otherBody)];
                     const bool dynamic = physics::isRigid(o.d.type) && !o.d.more().freeze;
                     const float invA = 1.0f / std::max(r.d.more().mass, 0.001f), invB = dynamic ? 1.0f / std::max(o.d.more().mass, 0.001f) : 0;
                     const float correction = std::max(c.depth - 0.002f * unit, 0.0f) * 0.8f / (invA + invB);
@@ -563,7 +667,7 @@ namespace jetstudio{
                     if(dynamic){
                         Transform wb = o.world;
                         wb.origin = wb.origin - c.normal * (correction * invB);
-                        moveBody(b.body, wb, false);
+                        moveBody(otherBody, wb, false);
                         //only a moving body or a real overlap wakes the other one, so resting stacks can sleep.
                         if(o.motion().sleeping && (r.motion().velocity.dot(r.motion().velocity) > 0.0025f * unit * unit || c.depth > 0.01f * unit)) wake(o);
                     }
@@ -601,7 +705,28 @@ namespace jetstudio{
                     //spheres (circles) roll on what they stand on (no slipping).
                     if(a.kind == CollisionKind::Sphere && c.normal.dot(space.up) > 0.5f && a.radius > 0)
                         r.editMotion().angular = c.normal.cross(r.editMotion().velocity - otherVelocity) * (1.0f / a.radius);
+                };
+
+                for(size_t m = 0; m < shapes.size(); ++m){
+                    const physics::Shape& b = shapes[m];
+
+                    if(b.body == int(i) || physics::isArea(b.owner) || !physics::masksMatch(a, b) || !physics::overlapBounds(a, b)) continue;
+
+                    if(nodes_[size_t(b.body)].freed) continue;
+
+                    physics::Contact c;
+
+                    if(!physics::collide(a, b, c)) continue;
+
+                    if(b.oneWay && !oneWayBlocks(b, c, r.motion().velocity * dt)) continue;
+
+                    respond(b.body, c);
                 }
+
+                //tiles, after the other bodies (they moved it), each as a static body
+                tileContacts(a, r.motion().velocity * dt, false, tileHits);
+
+                for(const auto& hit : tileHits) respond(hit.layer, hit.contact);
             }
         }
 
@@ -653,6 +778,16 @@ namespace jetstudio{
                         physics::Contact c;
 
                         if(physics::collide(a, b, c)) inside.push_back(other.d.id);
+                    }
+
+                    //a TileMapLayer whose solid cells it overlaps is a body, as in Godot
+                    std::vector<physics::TileHit> hits;
+                    tileContacts(a, {}, true, hits);
+
+                    for(const auto& hit : hits){
+                        const uint32_t id = nodes_[size_t(hit.layer)].d.id;
+
+                        if(std::find(bodies.begin(), bodies.end(), id) == bodies.end()) bodies.push_back(id);
                     }
                 }
             }

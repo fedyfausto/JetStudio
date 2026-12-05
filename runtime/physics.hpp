@@ -62,6 +62,12 @@ namespace jetstudio::physics{
         float depth = 0;
     };
 
+    // A contact with a TileMapLayer's cell; layer is its node index.
+    struct TileHit{
+        Contact contact;
+        int layer = -1;
+    };
+
     void place(Shape& shape, const Transform& world);
     bool overlapBounds(const Shape& a, const Shape& b);
     bool collide(const Shape& a, const Shape& b, Contact& out);

@@ -99,6 +99,7 @@ otherwise make the Wayland driver terminate. The interface scale is changed from
 | <img src="editor/icons/Sprite2D.png" width="16" height="16" alt=""> `Sprite2D` | a PNG or one frame of a sprite sheet in the 2D world: `centered`, `offset`, flips, Jet's mirroring (a symmetric image stored in half), `modulate`; rotated and scaled at full resolution |
 | <img src="editor/icons/AnimatedSprite2D.png" width="16" height="16" alt=""> `AnimatedSprite2D` | a sprite sheet with named animations (`idle 0-3 8, run 4-9 12`): `play()`, `stop()`, autoplay |
 | <img src="editor/icons/Camera2D.png" width="16" height="16" alt=""> `Camera2D` | moves the 2D view (its position at the screen centre), `offset`, `zoom` |
+| <img src="editor/icons/TileMapLayer.png" width="16" height="16" alt=""> `TileMapLayer` | a grid of tiles cut from one atlas PNG (`tile_size`), painted in the 2D view from the Inspector's palette or from scripts with `set_cell()`; drawn as one canvas item; solid and one-way tiles collide like a `StaticBody2D` |
 | <img src="editor/icons/StaticBody2D.png" width="16" height="16" alt=""> `StaticBody2D` | collides and does not move on its own (scripts can move it: moving platforms) |
 | <img src="editor/icons/CharacterBody2D.png" width="16" height="16" alt=""> `CharacterBody2D` | character moved by the script with `move_and_slide()` |
 | <img src="editor/icons/RigidBody2D.png" width="16" height="16" alt=""> `RigidBody2D` | body with gravity (980 px/s²), mass, bounce, friction and impulses |
@@ -297,6 +298,13 @@ The **2D** screen is Godot's 2D editor: the canvas alone (no 3D world), with a g
 the game's screen as a purple rectangle at the origin and each Camera2D's view. **Middle** or
 **right button** (or Alt+left) pans, the **wheel** zooms where the cursor is, **F** centres the
 selection; clicking picks the 2D node or Control under the cursor and dragging moves it.
+With a **TileMapLayer** selected and **Paint** on in its Inspector palette (click a tile of the atlas
+to choose it), the **left button** paints that tile and the **right button** erases; a drag paints a
+line of cells and is one undo step. Turn Paint off to move the layer with the gizmos. In the palette's
+**Collision** mode a click on an atlas tile cycles its collision: none, solid (red) or one-way (a bar on
+its top edge, stopping bodies only from above). The 2D view outlines the layer's colliding cells; its
+Physics group has Godot's `collision_enabled`, layer, mask, friction and bounce. Faces shared by two
+solid tiles never push, so bodies slide along tile floors and walls without catching on the seams.
 Godot's 2D gizmos: **Q** select, **W** move (X/Y arrows lock an axis, so does Shift), **E** rotate
 (drag the ring or the node around its origin), **S** scale (X/Y handles, the centre square or the node
 for both; Shift keeps the ratio). ColorRect and TextureRect have resize handles, CollisionShape2D

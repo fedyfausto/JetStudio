@@ -32,7 +32,7 @@ Breakpoint ErrorWarning ImportCheck ImportFail Tools Export ImageTexture Image T
 ProceduralSkyMaterial Sky StandardMaterial3D GuiToggleOn GuiToggleOff GuiRadioChecked GuiRadioUnchecked
 GuiCheckedDisabled GuiUncheckedDisabled Control CanvasItem Label TextureRect ColorRect QuadMesh TorusMesh ArrayMesh
 MeshItem Vector2 Font StaticBody3D CharacterBody3D RigidBody3D Area3D CollisionShape3D CPUParticles3D NodeWarning BoxShape3D SphereShape3D
-CapsuleShape3D CollisionObject3D PhysicsBody3D GeometryInstance3D Sprite3D AnimatedSprite3D Node2D Sprite2D AnimatedSprite2D Camera2D
+CapsuleShape3D CollisionObject3D PhysicsBody3D GeometryInstance3D Sprite3D AnimatedSprite3D Node2D Sprite2D AnimatedSprite2D Camera2D TileMapLayer
 StaticBody2D CharacterBody2D RigidBody2D Area2D CollisionShape2D CollisionObject2D PhysicsBody2D RectangleShape2D CircleShape2D CapsuleShape2D
 Timer Slot Signals AnimationPlayer Animation Key KeyValue KeyCall PlayBackwards PlayStart PlayStartBackwards Loop PingPongLoop AutoPlay InterpLinear InterpRaw
 """.split()
@@ -152,6 +152,10 @@ def main():
 
     for name in sorted(set(ICONS)):
         svg = GODOT / "editor/icons" / f"{name}.svg"
+
+        #some node icons live with their module (TileMapLayer in modules/tilemap/icons)
+        if not svg.exists():
+            svg = next(GODOT.glob(f"modules/*/icons/{name}.svg"), svg)
 
         if not svg.exists():
             missing.append(name)

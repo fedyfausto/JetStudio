@@ -198,6 +198,7 @@ namespace jetstudio{
             case NodeType::CollisionShape2D: return "CollisionShape2D";
             case NodeType::Timer: return "Timer";
             case NodeType::AnimationPlayer: return "AnimationPlayer";
+            case NodeType::TileMapLayer: return "TileMapLayer";
         }
 
         return "Node";
@@ -230,8 +231,56 @@ namespace jetstudio{
     }
     bool isNode2d(NodeType type){
         return type == NodeType::Node2D || type == NodeType::Sprite2D || type == NodeType::AnimatedSprite2D || type == NodeType::Camera2D
-            || physics::isFlat(type);
+            || type == NodeType::TileMapLayer || physics::isFlat(type);
     }
+
+    int tileAt(const NodeExtras& e, int x, int y){
+        const int64_t cx = int64_t(x) - e.cellsX, cy = int64_t(y) - e.cellsY;
+
+        if(cx < 0 || cy < 0 || cx >= e.cellsW || cy >= e.cellsH) return -1;
+
+        return int(e.cells[size_t(cy) * e.cellsW + size_t(cx)]) - 1;
+    }
+
+    bool setTile(NodeExtras& e, int x, int y, int tile){
+        if(tile < -1 || tile > 65534 || std::abs(x) > MaxTileCoord || std::abs(y) > MaxTileCoord) return false;
+
+        const int64_t cx = int64_t(x) - e.cellsX, cy = int64_t(y) - e.cellsY;
+        const bool inside = e.cellsW > 0 && cx >= 0 && cy >= 0 && cx < e.cellsW && cy < e.cellsH;
+
+        if(inside){
+            e.cells[size_t(cy) * e.cellsW + size_t(cx)] = uint16_t(tile + 1);
+            return true;
+        }
+
+        //erasing outside the grid changes nothing
+        if(tile < 0) return true;
+
+        //the grid grows to the rectangle around the old one and the new cell
+        const int64_t left = e.cellsW ? std::min<int64_t>(e.cellsX, x) : x, top = e.cellsH ? std::min<int64_t>(e.cellsY, y) : y;
+        const int64_t right = e.cellsW ? std::max<int64_t>(int64_t(e.cellsX) + e.cellsW, int64_t(x) + 1) : int64_t(x) + 1;
+        const int64_t bottom = e.cellsH ? std::max<int64_t>(int64_t(e.cellsY) + e.cellsH, int64_t(y) + 1) : int64_t(y) + 1;
+        const int64_t w = right - left, h = bottom - top;
+
+        if(w > 65535 || h > 65535 || size_t(w * h) > MaxTileCells) return false;
+
+        std::vector<uint16_t> grown(size_t(w * h), 0);
+
+        for(int row = 0; row < e.cellsH; ++row)
+            std::copy_n(e.cells.begin() + ptrdiff_t(size_t(row) * e.cellsW), e.cellsW,
+                        grown.begin() + ptrdiff_t(size_t(e.cellsY + row - top) * size_t(w) + size_t(e.cellsX - left)));
+
+        e.cells = std::move(grown);
+        e.cellsX = int32_t(left);
+        e.cellsY = int32_t(top);
+        e.cellsW = uint16_t(w);
+        e.cellsH = uint16_t(h);
+        e.cells[size_t(y - top) * size_t(w) + size_t(x - left)] = uint16_t(tile + 1);
+        return true;
+    }
+
+    int tileColumns(const NodeExtras& e, const TextureAsset& t){ return e.tileW ? t.width / e.tileW : 0; }
+    int tileCount(const NodeExtras& e, const TextureAsset& t){ return e.tileH ? tileColumns(e, t) * (t.height / e.tileH) : 0; }
     bool isNode3d(NodeType type){
         return type != NodeType::Node && type != NodeType::WorldEnvironment && type != NodeType::Timer
             && type != NodeType::AnimationPlayer && !is_control(type) && !isNode2d(type);
@@ -354,7 +403,7 @@ namespace jetstudio{
 
                 if(!siblings.insert(std::to_string(n.parent) + "/" + n.name).second) return fail("Two sibling nodes have the same name: " + n.name);
 
-                if(uint8_t(n.type) > uint8_t(NodeType::AnimationPlayer)) return fail("Unsupported node type.");
+                if(uint8_t(n.type) > uint8_t(NodeType::TileMapLayer)) return fail("Unsupported node type.");
 
                 if(n.type == NodeType::AnimationPlayer){
                     const auto& animations = n.more().playerAnimations;
@@ -437,6 +486,20 @@ namespace jetstudio{
                         || !parseAnimations(n.more().animations, n.hframes * n.vframes, animations) || !std::isfinite(n.more().speed_scale)
                         || std::abs(n.more().speed_scale) > 100)
                         return fail("Invalid sprite in " + n.name + ".");
+                }
+
+                if(n.type == NodeType::TileMapLayer){
+                    const NodeExtras& e = n.more();
+                    const size_t cells = size_t(e.cellsW) * e.cellsH;
+
+                    if(!textureOk(n.texture) || e.tileW < 1 || e.tileH < 1 || e.tileW > MaxTileSide || e.tileH > MaxTileSide
+                        || cells > MaxTileCells || e.cells.size() != cells || std::abs(int64_t(e.cellsX)) > MaxTileCoord
+                        || std::abs(int64_t(e.cellsY)) > MaxTileCoord || e.tileShapes.size() > MaxTileShapes
+                        || std::any_of(e.tileShapes.begin(), e.tileShapes.end(), [](uint8_t k){ return k > TileOneWay; })
+                        || !std::isfinite(e.friction) || e.friction < 0 || e.friction > 100000 || !std::isfinite(e.bounce) || e.bounce < 0 || e.bounce > 1)
+                        return fail("Invalid TileMapLayer: " + n.name + ".");
+
+                    //tiles past the atlas are left out when drawing (the texture may have been replaced by a smaller one)
                 }
 
                 if(n.type == NodeType::Camera2D){
@@ -2278,7 +2341,8 @@ namespace jetstudio{
         for(size_t i = 0; i < nodes_.size(); ++i){
             const Live& n = nodes_[i];
 
-            if((n.d.type == NodeType::Sprite2D || n.d.type == NodeType::AnimatedSprite2D) && n.worldVisible && n.d.texture >= 0)
+            if((n.d.type == NodeType::Sprite2D || n.d.type == NodeType::AnimatedSprite2D || n.d.type == NodeType::TileMapLayer)
+                && n.worldVisible && n.d.texture >= 0)
                 order.emplace_back(n.canvasZ, int32_t(i));
         }
 
@@ -2293,6 +2357,13 @@ namespace jetstudio{
             for(int p = n.parent; p >= 0 && isNode2d(nodes_[p].d.type); p = nodes_[p].parent) alpha *= std::clamp(nodes_[p].d.alpha, 0.0f, 1.0f);
 
             const auto& t = description_.textures[size_t(d.texture)];
+
+            if(d.type == NodeType::TileMapLayer){
+                if(alpha > 0) addTileLayer(n, alpha, zoomX, zoomY, shiftX, shiftY);
+
+                continue;
+            }
+
             const int stored = t.width / d.hframes, storedH = t.height / d.vframes;
 
             if(alpha <= 0 || stored <= 0 || storedH <= 0) continue;
@@ -2365,6 +2436,82 @@ namespace jetstudio{
 
             overlay_.push_back(std::move(item));
         }
+    }
+
+    // A TileMapLayer as one overlay item: each screen pixel finds its layer pixel through the inverse map (as a rotated
+    // sprite does), then its cell and the tile's texel. The grid's top-left corner is layer pixel (0, 0).
+    void Runtime::addTileLayer(const Live& n, float alpha, float zoomX, float zoomY, float shiftX, float shiftY){
+        auto screen = [&](const Live& l, float x, float y){
+            const Vec3 p = l.world.xform({x, y, 0});
+            return Vec3{p.x * zoomX + shiftX, p.y * zoomY + shiftY, 0};
+        };
+        const NodeDesc& d = n.d;
+        const NodeExtras& e = d.more();
+        const auto& t = description_.textures[size_t(d.texture)];
+        const int columns = tileColumns(e, t);
+
+        if(e.cells.empty() || columns <= 0 || tileCount(e, t) <= 0) return;
+
+        const float gw = float(e.cellsW) * e.tileW, gh = float(e.cellsH) * e.tileH;
+        const float left = float(e.cellsX) * e.tileW, top = float(e.cellsY) * e.tileH;
+        const Vec3 a = screen(n, left, top), b = screen(n, left + gw, top), c = screen(n, left, top + gh);
+        const Vec3 across = b - a, down = c - a;
+        const float det = across.x * down.y - down.x * across.y;
+
+        if(!a.finite() || !b.finite() || !c.finite() || std::abs(det) < 1e-6f) return;
+
+        const float m[4] = {down.y * gw / det, -down.x * gw / det, -across.y * gh / det, across.x * gh / det};
+
+        if(std::max({std::abs(m[0]), std::abs(m[1]), std::abs(m[2]), std::abs(m[3])}) >= 32767) return;
+
+        OverlayItem item;
+        item.type = NodeType::TileMapLayer;
+        item.id = d.id;
+        item.texture = &t;
+        item.tint = d.color;
+        item.alpha = uint8_t(std::lround(alpha * 255));
+        item.blend = d.blend_mode;
+        item.tiles = &e;
+        item.tileColumns = columns;
+        item.frameW = int(gw);
+        item.frameH = int(gh);
+        item.ux = int32_t(std::lround(m[0] * 65536));
+        item.uy = int32_t(std::lround(m[1] * 65536));
+        item.vx = int32_t(std::lround(m[2] * 65536));
+        item.vy = int32_t(std::lround(m[3] * 65536));
+        item.u0 = int64_t(std::llround((m[0] * (0.5f - a.x) + m[1] * (0.5f - a.y)) * 65536));
+        item.v0 = int64_t(std::llround((m[2] * (0.5f - a.x) + m[3] * (0.5f - a.y)) * 65536));
+        item.affine = true;
+        const Vec3 corner = b + down;
+        const float x0 = std::min({a.x, b.x, c.x, corner.x}), x1 = std::max({a.x, b.x, c.x, corner.x});
+        const float y0 = std::min({a.y, b.y, c.y, corner.y}), y1 = std::max({a.y, b.y, c.y, corner.y});
+        item.x = screenPixel(std::floor(x0));
+        item.y = screenPixel(std::floor(y0));
+        item.w = screenPixel(std::ceil(x1)) - item.x;
+        item.h = screenPixel(std::ceil(y1)) - item.y;
+
+        if(item.w <= 0 || item.h <= 0 || item.x >= width_ || item.y >= height_ || item.x + item.w <= 0 || item.y + item.h <= 0) return;
+
+        overlay_.push_back(std::move(item));
+    }
+
+    // The texel of a TileMapLayer item under screen pixel (x, y): false over an empty cell or outside the grid.
+    static bool tileTexel(const OverlayItem& it, int64_t u, int64_t v, size_t& index){
+        if(u < 0 || v < 0 || u >= (int64_t(it.frameW) << 16) || v >= (int64_t(it.frameH) << 16)) return false;
+
+        const NodeExtras& e = *it.tiles;
+        const int px = int(u >> 16), py = int(v >> 16);
+        const int cx = px / e.tileW, cy = py / e.tileH;
+        const int tile = int(e.cells[size_t(cy) * e.cellsW + size_t(cx)]) - 1;
+
+        if(tile < 0) return false;
+
+        const int tx = (tile % it.tileColumns) * e.tileW + px % e.tileW, ty = (tile / it.tileColumns) * e.tileH + py % e.tileH;
+
+        if(ty >= it.texture->height) return false;
+
+        index = size_t(ty) * it.texture->width + size_t(tx);
+        return true;
     }
 
     // Jet's LensFlare as overlay items, so the boards composite it while sending rows like the 2D nodes: the light's
@@ -2697,6 +2844,30 @@ namespace jetstudio{
                     for(int x = x0; x < x1; ++x, u += it.ux, v += it.vx)
                         if(u >= 0 && u < uw && v >= 0 && v < vh) draw(x, int(u >> 16), int(v >> 16));
                 }
+            } else if(it.type == NodeType::TileMapLayer){
+                const auto& t = *it.texture;
+                const uint8_t* indices = t.palette.empty() ? nullptr : t.indexData();
+                const size_t colors = t.palette.size();
+                int64_t u = int64_t(it.ux) * x0 + int64_t(it.uy) * y + it.u0;
+                int64_t v = int64_t(it.vx) * x0 + int64_t(it.vy) * y + it.v0;
+
+                for(int x = x0; x < x1; ++x, u += it.ux, v += it.vx){
+                    size_t i;
+
+                    if(!tileTexel(it, u, v, i)) continue;
+
+                    size_t entry = indices ? size_t(indices[i]) + t.paletteOffset : 0;
+
+                    if(entry >= colors) entry -= colors;
+
+                    uint16_t c = indices ? t.palette[entry] : t.pixels[i];
+
+                    if(t.has_alpha && c == t.alphaColor) continue;
+
+                    if(it.tint != 0xffffff) c = tint565(c, it.tint);
+
+                    put(x, c, it.alpha);
+                }
             } else if(it.type == NodeType::TextureRect){
                 //nearest sampling, modulate tints.
                 const auto& t = *it.texture;
@@ -2777,11 +2948,17 @@ namespace jetstudio{
 #endif
     }
 
+    static bool tileHit(const OverlayItem& it, int x, int y){
+        size_t index;
+        return tileTexel(it, int64_t(it.ux) * x + int64_t(it.uy) * y + it.u0, int64_t(it.vx) * x + int64_t(it.vy) * y + it.v0, index);
+    }
+
     int Runtime::pickOverlay(int x, int y) const{
         //the 2D view moved and zoomed them: as drawn, topmost first.
         if(canvasOverride()){
             for(auto it = overlay_.rbegin(); it != overlay_.rend(); ++it)
-                if(x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h) return int(it->id);
+                if(x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h && (it->type != NodeType::TileMapLayer || tileHit(*it, x, y)))
+                    return int(it->id);
 
             return -1;
         }
@@ -2820,7 +2997,8 @@ namespace jetstudio{
 
         //then the 2D sprites as last drawn, topmost first (rotated ones by their bounds).
         for(auto it = overlay_.rbegin(); it != overlay_.rend(); ++it)
-            if(it->type == NodeType::Sprite2D && x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h) return int(it->id);
+            if((it->type == NodeType::Sprite2D || (it->type == NodeType::TileMapLayer && tileHit(*it, x, y)))
+                && x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h) return int(it->id);
 
         return -1;
     }
@@ -2891,7 +3069,10 @@ namespace jetstudio{
 
                 if(n.script >= 0 && size_t(n.script) < instanceBytes.size()) e.nodes += instanceBytes[size_t(n.script)];
 
-                if(is_control(n.type) || n.type == NodeType::Sprite2D || n.type == NodeType::AnimatedSprite2D) e.nodes += OverlayBytes;
+                if(is_control(n.type) || n.type == NodeType::Sprite2D || n.type == NodeType::AnimatedSprite2D || n.type == NodeType::TileMapLayer)
+                    e.nodes += OverlayBytes;
+
+                if(n.type == NodeType::TileMapLayer) e.nodes += n.more().cells.size() * sizeof(uint16_t) + n.more().tileShapes.size();
 
                 if(n.type == NodeType::CPUParticles3D){
                     e.particles += EmitterBytes + size_t(n.more().amount) * ParticleBytes;

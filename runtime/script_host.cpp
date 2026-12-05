@@ -23,7 +23,7 @@ namespace jetstudio{
             OneWayCollision, WaitTime, Autostart, Paused, TimeLeft, CurrentAnimation, CurrentAnimationPosition, CurrentAnimationLength,
             Autoplay, VisibilityRangeBegin, VisibilityRangeBeginMargin, VisibilityRangeEnd, VisibilityRangeEndMargin,
             VisibilityRangeFadeMode, FogEnabled, FogDepthBegin, FogDepthEnd, LensFlare, CrtScanlines, CrtIntensity, CelShading,
-            CelShadingBands, Fxaa, Bloom, Pixelate, ChromaticAberration, MotionBlur, BlendMode, MeshShading, PropertyCount
+            CelShadingBands, Fxaa, Bloom, Pixelate, ChromaticAberration, MotionBlur, BlendMode, MeshShading, CollisionEnabled, PropertyCount
         };
         const char* const property_names[PropertyCount] = {
             "name", "position", "rotation", "rotation_degrees", "scale", "visible", "global_position",
@@ -38,7 +38,8 @@ namespace jetstudio{
             "current_animation_position", "current_animation_length", "autoplay", "visibility_range_begin",
             "visibility_range_begin_margin", "visibility_range_end", "visibility_range_end_margin", "visibility_range_fade_mode",
             "fog_enabled", "fog_depth_begin", "fog_depth_end", "lens_flare", "crt_scanlines", "crt_intensity", "cel_shading",
-            "cel_shading_bands", "fxaa", "bloom", "pixelate", "chromatic_aberration", "motion_blur", "blend_mode", "shading"};
+            "cel_shading_bands", "fxaa", "bloom", "pixelate", "chromatic_aberration", "motion_blur", "blend_mode", "shading",
+            "collision_enabled"};
 
         enum Method : int{
             GetNode, GetNodeOrNull, GetParent, GetChildren, GetChild, GetChildCount, FindChild, QueueFree,
@@ -51,6 +52,7 @@ namespace jetstudio{
             CreateTween, TweenProperty, TweenInterval, TweenCallback, TweenMethod, SetLoops, SetParallel, Parallel, Chain, SetTrans,
             SetEase, SetSpeedScale, Kill, Pause, IsRunning, IsValid, BindNode, GetTotalElapsedTime, From, FromCurrent, AsRelative,
             SetDelay, PlayBackwards, Seek, HasAnimation, GetAnimationList, UnprojectPosition, IsPositionBehind,
+            SetCell, EraseCell, GetCellSourceId, GetCellAtlasCoords, GetUsedCells, LocalToMap, MapToLocal, Clear,
             MethodCount
         };
         const char* const methodNames[MethodCount] = {
@@ -64,7 +66,9 @@ namespace jetstudio{
             "create_tween", "tween_property", "tween_interval", "tween_callback", "tween_method", "set_loops", "set_parallel", "parallel",
             "chain", "set_trans", "set_ease", "set_speed_scale", "kill", "pause", "is_running", "is_valid", "bind_node",
             "get_total_elapsed_time", "from", "from_current", "as_relative", "set_delay", "play_backwards", "seek", "has_animation",
-            "get_animation_list", "unproject_position", "is_position_behind"};
+            "get_animation_list", "unproject_position", "is_position_behind",
+            "set_cell", "erase_cell", "get_cell_source_id", "get_cell_atlas_coords", "get_used_cells", "local_to_map", "map_to_local",
+            "clear"};
 
         const std::vector<ClassInfo>& classList(){
             static const std::vector<ClassInfo> classes = [] {
@@ -158,6 +162,13 @@ namespace jetstudio{
                     {{"play", 0, 1}, {"stop", 0, 0}, {"is_playing", 0, 0, Type::Bool}}, {{"animation_finished", {}}});
                 add("Camera2D", "Node2D", {{"offset", Type::Vector2}, {"zoom", Type::Vector2}, {"enabled", Type::Bool}},
                     {{"make_current", 0, 0}});
+                //Godot's TileMapLayer with one atlas source (source_id 0); map coordinates are Vector2 here (no Vector2i).
+                add("TileMapLayer", "Node2D",
+                    {{"collision_enabled", Type::Bool}, {"collision_layer", Type::Int}, {"collision_mask", Type::Int},
+                     {"friction", Type::Float}, {"bounce", Type::Float}},
+                    {{"set_cell", 1, 3}, {"erase_cell", 1, 1}, {"get_cell_source_id", 1, 1, Type::Int},
+                     {"get_cell_atlas_coords", 1, 1, Type::Vector2}, {"get_used_cells", 0, 0, Type::Array},
+                     {"local_to_map", 1, 1, Type::Vector2}, {"map_to_local", 1, 1, Type::Vector2}, {"clear", 0, 0}});
 
                 //2D physics: the same bodies in pixels, y down.
                 add("CollisionObject2D", "Node2D", {{"collision_layer", Type::Int}, {"collision_mask", Type::Int}}, {});
@@ -254,11 +265,12 @@ namespace jetstudio{
                 case Velocity: case FloorMaxAngle: return physics::isCharacter(type);
                 case LinearVelocity: case AngularVelocity: case Mass: case GravityScale: case Freeze: case Sleeping: return physics::isRigid(type);
                 case Friction: case Bounce:
-                    return physics::isRigid(type) || type == NodeType::StaticBody3D || type == NodeType::StaticBody2D;
+                    return physics::isRigid(type) || type == NodeType::StaticBody3D || type == NodeType::StaticBody2D || type == NodeType::TileMapLayer;
                 case Monitoring: return physics::isArea(type);
                 case Disabled: return physics::isCollisionShape(type);
                 case OneWayCollision: return type == NodeType::CollisionShape2D;
-                case CollisionLayer: case CollisionMask: return physics::isCollisionObject(type);
+                case CollisionLayer: case CollisionMask: return physics::isCollisionObject(type) || type == NodeType::TileMapLayer;
+                case CollisionEnabled: return type == NodeType::TileMapLayer;
                 case OneShot: return type == NodeType::CPUParticles3D || type == NodeType::Timer;
                 case WaitTime: case Autostart: case Paused: case TimeLeft: return type == NodeType::Timer;
                 case Emitting: case Amount: case Lifetime: case Explosiveness: case LifetimeRandomness: case Direction:
@@ -302,6 +314,8 @@ namespace jetstudio{
             if((m >= GetOverlappingBodies && m <= OverlapsBody) || (m >= GetOverlappingAreas && m <= OverlapsArea)) return physics::isArea(type);
 
             if(m == Restart) return type == NodeType::CPUParticles3D;
+
+            if(m >= SetCell && m <= Clear) return type == NodeType::TileMapLayer;
 
             return false;
         }
@@ -571,6 +585,7 @@ namespace jetstudio{
             //Godot: radians
             case FloorMaxAngle: out = Value(radians(d.more().floor_max_angle)); break;
             case Monitoring: out = Value(d.more().monitoring); break;
+            case CollisionEnabled: out = Value(d.more().tileCollision); break;
             case Disabled: out = Value(d.more().disabled); break;
             case CollisionLayer: out = Value(jetscript::Int(d.more().collision_layer)); break;
             case CollisionMask: out = Value(jetscript::Int(d.more().collision_mask)); break;
@@ -853,6 +868,7 @@ namespace jetstudio{
                 break;
             }
             case Monitoring: ok = expect(Type::Bool); if(ok) d.extras().monitoring = v.truthy(); break;
+            case CollisionEnabled: ok = expect(Type::Bool); if(ok){ d.extras().tileCollision = v.truthy(); runtime_->wakeBodies(); } break;
             case Disabled: ok = expect(Type::Bool); if(ok) d.extras().disabled = v.truthy(); runtime_->physics_->built = false; break;
             case CollisionLayer: ok = layers(d.extras().collision_layer); runtime_->physics_->built = false; break;
             case CollisionMask: ok = layers(d.extras().collision_mask); runtime_->physics_->built = false; break;
@@ -1529,6 +1545,110 @@ namespace jetstudio{
             case IsOnFloor: result = Value(node.motion().onFloor); return Status::Ok;
             case IsOnWall: result = Value(node.motion().onWall); return Status::Ok;
             case IsOnCeiling: result = Value(node.motion().onCeiling); return Status::Ok;
+            case SetCell: case EraseCell: case GetCellSourceId: case GetCellAtlasCoords: case LocalToMap: case MapToLocal:{
+                if(count < 1 || args[0].type() != Type::Vector2 || !std::isfinite(args[0].asVector2().x) || !std::isfinite(args[0].asVector2().y)){
+                    error = std::string("Invalid argument for '") + methodNames[m] + "': expected a Vector2.";
+                    return Status::Error;
+                }
+
+                const jetscript::Vector2 at = args[0].asVector2();
+                NodeExtras& e = node.d.extras();
+                const float tileW = e.tileW, tileH = e.tileH;
+
+                if(m == LocalToMap){
+                    result = Value(jetscript::Vector2{std::floor(at.x / tileW), std::floor(at.y / tileH)});
+                    return Status::Ok;
+                }
+
+                //map coordinates: whole numbers (Godot's Vector2i), so 2.7 is cell 2
+                const float fx = std::floor(at.x), fy = std::floor(at.y);
+
+                if(m == MapToLocal){
+                    result = Value(jetscript::Vector2{(fx + 0.5f) * tileW, (fy + 0.5f) * tileH});
+                    return Status::Ok;
+                }
+
+                if(std::abs(fx) > MaxTileCoord || std::abs(fy) > MaxTileCoord){
+                    if(m == GetCellSourceId){ result = Value(jetscript::Int(-1)); return Status::Ok; }
+
+                    if(m == GetCellAtlasCoords){ result = Value(jetscript::Vector2{-1, -1}); return Status::Ok; }
+
+                    error = "Map coordinates out of range (at most 32767).";
+                    return Status::Error;
+                }
+
+                const int x = int(fx), y = int(fy);
+                const TextureAsset* t = node.d.texture >= 0 ? &runtime_->description_.textures[size_t(node.d.texture)] : nullptr;
+                const int columns = t ? tileColumns(e, *t) : 0;
+
+                if(m == GetCellSourceId || m == GetCellAtlasCoords){
+                    const int tile = tileAt(e, x, y);
+
+                    if(m == GetCellSourceId) result = Value(jetscript::Int(tile < 0 ? -1 : 0));
+                    else if(tile < 0 || columns <= 0) result = Value(jetscript::Vector2{-1, -1});
+                    else result = Value(jetscript::Vector2{float(tile % columns), float(tile / columns)});
+
+                    return Status::Ok;
+                }
+
+                //set_cell(coords, source_id = -1, atlas_coords = Vector2(-1, -1)): source -1 or atlas (-1, -1) erases
+                int tile = -1;
+
+                if(m == SetCell && count >= 2){
+                    if(!args[1].isNumber()){ error = "Invalid argument for 'set_cell': source_id must be an int."; return Status::Error; }
+
+                    const bool atlasGiven = count >= 3;
+
+                    if(atlasGiven && args[2].type() != Type::Vector2){
+                        error = "Invalid argument for 'set_cell': atlas_coords must be a Vector2.";
+                        return Status::Error;
+                    }
+
+                    const jetscript::Vector2 atlas = atlasGiven ? args[2].asVector2() : jetscript::Vector2{-1, -1};
+
+                    if(args[1].asReal() >= 0 && atlas.x >= 0 && atlas.y >= 0){
+                        if(args[1].asReal() != 0){ error = "set_cell: this TileMapLayer has one atlas, source_id 0."; return Status::Error; }
+
+                        const int ax = int(std::floor(atlas.x)), ay = int(std::floor(atlas.y));
+
+                        if(!t || columns <= 0 || ax >= columns || ay >= t->height / int(e.tileH)){
+                            error = "set_cell: atlas_coords (" + std::to_string(ax) + ", " + std::to_string(ay) + ") is outside the tile atlas.";
+                            return Status::Error;
+                        }
+
+                        tile = ay * columns + ax;
+                    }
+                }
+
+                if(!setTile(e, x, y, tile)){
+                    error = "set_cell: the TileMapLayer would pass 65536 cells (the rectangle around the painted ones).";
+                    return Status::Error;
+                }
+
+                //bodies asleep on a removed tile fall
+                if(e.tileCollision && !e.tileShapes.empty()) runtime_->wakeBodies();
+
+                return Status::Ok;
+            }
+            case GetUsedCells:{
+                const NodeExtras& e = node.d.more();
+                result = Value::newArray();
+
+                for(int y = 0; y < e.cellsH; ++y)
+                    for(int x = 0; x < e.cellsW; ++x)
+                        if(e.cells[size_t(y) * e.cellsW + size_t(x)])
+                            result.arrayPush(Value(jetscript::Vector2{float(e.cellsX + x), float(e.cellsY + y)}));
+
+                return Status::Ok;
+            }
+            case Clear:{
+                NodeExtras& e = node.d.extras();
+                e.cells.clear();
+                e.cellsX = e.cellsY = 0;
+                e.cellsW = e.cellsH = 0;
+                runtime_->wakeBodies();
+                return Status::Ok;
+            }
             case GetFloorNormal:{
                 const Vec3 normal = node.motion().onFloor ? node.motion().floorNormal : Vec3{};
                 result = isNode2d(node.d.type) ? Value(to2(normal)) : Value(fromVec(normal));
