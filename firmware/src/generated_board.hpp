@@ -8,7 +8,7 @@
 namespace Board{
     constexpr const char* name = "Arduino Nano ESP32 + ILI9341 2.4\"/2.8\" 240×320";
     constexpr int screenWidth = 320, screenHeight = 240, rotation = 1;
-    constexpr int clock = 48, mosi = 38, dc = 9, cs = 21, reset = 12, backlight = -1;
+    constexpr int clock = 48, mosi = 38, dc = 9, cs = 21, reset = 18, backlight = -1;
     constexpr int spiMode = 0;
     constexpr int writeHz = 40000000;
 }

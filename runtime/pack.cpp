@@ -6,7 +6,7 @@
 // Scripts travel as bytecode so devices only need the VM. Everything is validated again after decoding.
 namespace jetstudio{
     namespace{
-        constexpr uint32_t Magic = 0x5054454a, Version = 20;
+        constexpr uint32_t Magic = 0x5054454a, Version = 21;
 
         struct Writer{
             std::vector<uint8_t> out;
@@ -216,6 +216,17 @@ namespace jetstudio{
                 w.u8(uint8_t((e.crt ? 1 : 0) | (e.cel_shading ? 2 : 0) | (e.fxaa ? 4 : 0) | (e.bloom ? 8 : 0) | (e.pixelate ? 16 : 0)
                              | (e.chromatic ? 32 : 0) | (e.motion_blur ? 64 : 0)));
                 w.u8(e.crt_intensity); w.u8(e.cel_bits);
+
+                //version 21: TileMapLayer, its tile size and grid
+                if(n.type == NodeType::TileMapLayer){
+                    w.u16(e.tileW); w.u16(e.tileH); w.u32(uint32_t(e.cellsX)); w.u32(uint32_t(e.cellsY)); w.u16(e.cellsW); w.u16(e.cellsH);
+
+                    for(uint16_t cell : e.cells) w.u16(cell);
+
+                    w.u8(e.tileCollision ? 1 : 0); w.u16(uint16_t(e.tileShapes.size()));
+
+                    for(uint8_t kind : e.tileShapes) w.u8(kind);
+                }
                 //AnimationPlayer
                 w.u16(uint16_t(n.more().playerAnimations.size()));
 
@@ -369,6 +380,23 @@ namespace jetstudio{
 
             if(postFlags > 127 || e.cel_bits < 3 || e.cel_bits > 6) r.ok = false;
 
+            if(r.version >= 21 && type == uint8_t(NodeType::TileMapLayer)){
+                e.tileW = r.u16(); e.tileH = r.u16(); e.cellsX = int32_t(r.u32()); e.cellsY = int32_t(r.u32()); e.cellsW = r.u16(); e.cellsH = r.u16();
+                const size_t cells = size_t(e.cellsW) * e.cellsH;
+
+                if(cells > MaxTileCells) r.ok = false;
+
+                for(size_t c = 0; c < cells && r.ok; ++c) e.cells.push_back(r.u16());
+
+                const uint8_t collision = r.u8();
+                const uint16_t kinds = r.u16();
+                e.tileCollision = collision == 1;
+
+                if(collision > 1 || kinds > MaxTileShapes) r.ok = false;
+
+                for(uint16_t k = 0; k < kinds && r.ok; ++k) e.tileShapes.push_back(r.u8());
+            }
+
             if(centered > 1 || autoplay > 1 || rangeFlags > 7) r.ok = false;
 
             const uint16_t animations = r.u16();
@@ -411,7 +439,7 @@ namespace jetstudio{
             n.script = int32_t(r.u32());
             const uint32_t overrides = r.u32();
 
-            if(type > uint8_t(NodeType::AnimationPlayer) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
+            if(type > uint8_t(NodeType::TileMapLayer) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
                 || cull > uint8_t(CullMode::Disabled) || draw_order > uint8_t(DrawOrder::OnTop)
                 || background > uint8_t(Background::Panorama) || flags > 127
                 || visible > 1 || current > 1 || overrides > 256){ error = "Invalid node in the package."; return false; }
@@ -459,7 +487,7 @@ namespace jetstudio{
         r.version = r.u32();
 
         if(r.version < 18 || r.version > Version){
-            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 20): export the project again.";
+            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 21): export the project again.";
             return false;
         }
 

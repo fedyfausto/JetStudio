@@ -26,13 +26,20 @@ namespace jetstudio{
     constexpr size_t MaxMeshAssets = 128, MaxMeshVertices = 65535, MaxSceneVertices = 262144, MaxText = 512;
     // all textures of a scene
     constexpr size_t MaxTextureBytes = 4 * 1024 * 1024;
+    // TileMapLayer: cells of its grid (the rectangle around the painted ones), and the side of a tile in pixels
+    constexpr size_t MaxTileCells = 65536;
+    constexpr int MaxTileSide = 256, MaxTileCoord = 32767;
+    // TileMapLayer collision: one entry per atlas tile (Godot's physics layer polygons, as whole tiles here)
+    enum TileShape : uint8_t{ TileEmpty = 0, TileSolid = 1, TileOneWay = 2 };
+    constexpr size_t MaxTileShapes = 4096;
 
     // Named like Godot's. Label, TextureRect and ColorRect are 2D controls drawn over the 3D frame, in screen pixels.
     enum class NodeType : uint8_t{ Node, Node3D, MeshInstance3D, Camera3D, DirectionalLight3D, WorldEnvironment,
                                     Label, TextureRect, ColorRect,
                                     StaticBody3D, CharacterBody3D, RigidBody3D, Area3D, CollisionShape3D, CPUParticles3D, Sprite3D, Control,
                                     Node2D, Sprite2D, AnimatedSprite2D, Camera2D,
-                                    StaticBody2D, CharacterBody2D, RigidBody2D, Area2D, CollisionShape2D, Timer, AnimationPlayer };
+                                    StaticBody2D, CharacterBody2D, RigidBody2D, Area2D, CollisionShape2D, Timer, AnimationPlayer,
+                                    TileMapLayer };
     // Godot's BoxShape3D, SphereShape3D, CapsuleShape3D; in 2D RectangleShape2D, CircleShape2D, CapsuleShape2D.
     enum class CollisionKind : uint8_t{ Box, Sphere, Capsule };
     // Primitives use Godot's default mesh sizes (BoxMesh 1 m, SphereMesh r 0.5...). Mesh is an imported model part.
@@ -90,6 +97,14 @@ namespace jetstudio{
     bool parseAnimations(std::string_view text, int frames, std::vector<SpriteAnimation>& out);
     // The node types whose fields include NodeExtras (all but Node, Node3D, MeshInstance3D and Sprite3D).
     bool usesExtras(NodeType);
+    struct NodeExtras;
+    // TileMapLayer cells (Godot's map coordinates, any sign): the atlas tile index, or -1 for an empty cell.
+    int tileAt(const NodeExtras&, int x, int y);
+    // Grows the grid to hold (x, y); -1 erases. False when the grid would pass MaxTileCells or the coordinate range.
+    bool setTile(NodeExtras&, int x, int y, int tile);
+    // The atlas of a TileMapLayer: columns × rows of tile_w × tile_h tiles (0 when the texture is smaller than a tile).
+    int tileColumns(const NodeExtras&, const TextureAsset&);
+    int tileCount(const NodeExtras&, const TextureAsset&);
 
     // Godot space (metres, Y up, -Z forward), UV origin top-left.
     struct MeshVertex{ Vec3 position, normal; float u = 0, v = 0; };
@@ -133,6 +148,9 @@ namespace jetstudio{
         int64_t u0 = 0, v0 = 0;
         // lens flare element (type DirectionalLight3D, a disc of diameter w added to the image): a ring instead
         bool ring = false;
+        // TileMapLayer: its cells and tile size (the affine map gives layer pixels, from the grid's top-left corner)
+        const NodeExtras* tiles = nullptr;
+        int tileColumns = 0;
     };
     // swapped: the row holds big-endian pixels, as sent to the panel.
     void composeOverlayRow(const std::vector<OverlayItem>& items, uint16_t* row, int y, int width, bool swapped);
@@ -380,6 +398,16 @@ namespace jetstudio{
         // just started: keys at its first instant fire too
         bool playerFresh = false;
         float playerSpeed = 1;
+        // TileMapLayer (Godot's tile_set with one atlas source): tile_size in pixels, then a grid of cellsW × cellsH
+        // cells from map coordinate (cellsX, cellsY); each holds the atlas tile index + 1, 0 when empty.
+        uint16_t tileW = 16, tileH = 16;
+        int32_t cellsX = 0, cellsY = 0;
+        uint16_t cellsW = 0, cellsH = 0;
+        std::vector<uint16_t> cells;
+        // Godot's collision_enabled; tileShapes[tile] is a TileShape (tiles past its end have none). The layer collides
+        // like a StaticBody2D with collision_layer / collision_mask, friction and bounce.
+        bool tileCollision = true;
+        std::vector<uint8_t> tileShapes;
     };
 
     // ints stay ints; vectors and colours go per component
@@ -535,7 +563,7 @@ namespace jetstudio{
     class ScriptHost;
 
     // No Godot dependency here: this library also builds for ESP-IDF.
-    namespace physics{ struct World; struct Contact; }
+    namespace physics{ struct World; struct Contact; struct Shape; struct TileHit; }
 }
 namespace Renderer{ class ParticleSystem; }
 namespace jetstudio{
@@ -764,6 +792,8 @@ namespace jetstudio{
             void updateAreas();
             void moveBody(int index, const Transform& world, bool rotated = true);
             void wake(Live& n);
+            // after tiles change under them
+            void wakeBodies();
             // motion: how far the body just moved (one-way shapes only stop what comes down onto them).
             bool deepestContact(int index, Vec3 motion, physics::Contact& best, int& other) const;
             bool move_and_slide(int index);
@@ -841,9 +871,13 @@ namespace jetstudio{
             void updateReflections();
             void prepareOverlay();
             void prepareCanvas();
+            void addTileLayer(const Live& n, float alpha, float zoomX, float zoomY, float shiftX, float shiftY);
             void canvasView(float& zoomX, float& zoomY, float& shiftX, float& shiftY) const;
             void drawOverlay();
             int pickOverlay(int x, int y) const;
+            // The solid cells of the TileMapLayers that a 2D shape touches (only faces open to the outside push it).
+            // area: what an Area2D's mask sees, every overlap and no one-way rule.
+            void tileContacts(const physics::Shape& a, Vec3 motion, bool area, std::vector<physics::TileHit>& out) const;
             void log(std::string text, bool error, std::string path = {}, int line = 0);
             void flushScriptErrors();
             void freePending();

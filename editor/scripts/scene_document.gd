@@ -3,14 +3,14 @@ extends RefCounted
 
 const VERSION := 2
 const TYPES := ["Node", "Node3D", "MeshInstance3D", "Sprite3D", "Camera3D", "DirectionalLight3D", "WorldEnvironment",
-	"Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D", "CollisionShape2D", "Control", "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "CollisionShape3D",
+	"Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "TileMapLayer", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D", "CollisionShape2D", "Control", "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "CollisionShape3D",
 	"CPUParticles3D", "Timer", "AnimationPlayer"]
 const BASE := {"Node": "", "Node3D": "Node", "GeometryInstance3D": "Node3D", "MeshInstance3D": "GeometryInstance3D", "Camera3D": "Node3D",
 	"DirectionalLight3D": "Node3D", "WorldEnvironment": "Node", "Control": "Node", "Label": "Control",
 	"TextureRect": "Control", "ColorRect": "Control", "CollisionObject3D": "Node3D", "PhysicsBody3D": "CollisionObject3D",
 	"StaticBody3D": "PhysicsBody3D", "CharacterBody3D": "PhysicsBody3D", "RigidBody3D": "PhysicsBody3D",
 	"Area3D": "CollisionObject3D", "CollisionShape3D": "Node3D", "CPUParticles3D": "Node3D", "Sprite3D": "GeometryInstance3D",
-	"Node2D": "Node", "Sprite2D": "Node2D", "AnimatedSprite2D": "Node2D", "Camera2D": "Node2D",
+	"Node2D": "Node", "Sprite2D": "Node2D", "AnimatedSprite2D": "Node2D", "Camera2D": "Node2D", "TileMapLayer": "Node2D",
 	"CollisionObject2D": "Node2D", "PhysicsBody2D": "CollisionObject2D", "StaticBody2D": "PhysicsBody2D",
 	"CharacterBody2D": "PhysicsBody2D", "RigidBody2D": "PhysicsBody2D", "Area2D": "CollisionObject2D", "CollisionShape2D": "Node2D",
 	"Timer": "Node", "AnimationPlayer": "Node"}
@@ -30,6 +30,7 @@ const DESCRIPTIONS := {
 	"Sprite2D": "A PNG or one frame of a sprite sheet in the 2D world. z_index and the tree decide what is in front.",
 	"AnimatedSprite2D": "A sprite sheet with named animations (frame ranges and speed): play(\"run\") from scripts, or autoplay.",
 	"Camera2D": "Moves the 2D view: its position is shown at the screen centre, zoom scales. Without one, the canvas origin is the top-left corner.",
+	"TileMapLayer": "A grid of tiles cut from one atlas PNG (Tile Size pixels each): paint them in the 2D view with the palette in the Inspector, or from scripts with set_cell().",
 	"CollisionObject2D": "Base of 2D bodies and areas: child collision shapes, layer and mask.",
 	"PhysicsBody2D": "Base of the 2D physics bodies that collide with each other.",
 	"StaticBody2D": "Static 2D body (ground, walls, platforms). Scripts can move it.",
@@ -420,6 +421,23 @@ const PROPERTIES := {
 			"tooltip": "Jet's mirroring: a flipped copy is added on the right, so a symmetric image is stored in half (less memory)."},
 		{"key": "mirror_v", "label": "Mirror V", "type": "bool", "default": false, "group": "Offset",
 			"tooltip": "Jet's mirroring: a flipped copy is added below, so a symmetric image is stored in half (less memory)."},
+	],
+	"TileMapLayer": [
+		{"key": "texture", "type": "texture", "default": "", "group": "Tile Set",
+			"tooltip": "The tile atlas: a PNG cut into Tile Size tiles, left to right then top to bottom. Transparent pixels are not drawn."},
+		{"key": "tile_size", "label": "Tile Size", "type": "vector2", "default": [16.0, 16.0], "step": 1.0, "min": 1.0, "max": 256.0, "suffix": "px",
+			"group": "Tile Set", "tooltip": "Size of one tile in the atlas and in the layer, in pixels."},
+		{"key": "cells", "type": "tiles", "default": [], "group": "Tiles",
+			"tooltip": "The painted cells: x, y and the atlas tile of each."},
+		{"key": "tile_collision", "type": "hidden", "default": []},
+		{"key": "collision_enabled", "label": "Enabled", "type": "bool", "default": true, "group": "Physics",
+			"tooltip": "Solid and one-way tiles (set in the palette's Collision mode) collide like a StaticBody2D."},
+		{"key": "collision_layer", "label": "Layer", "type": "int", "default": 1, "min": 0, "max": 2147483647, "group": "Physics",
+			"tooltip": "Layers the tiles belong to (bits: 1 = layer 1, 2 = layer 2, 4 = layer 3; 3 = layers 1 and 2)."},
+		{"key": "collision_mask", "label": "Mask", "type": "int", "default": 1, "min": 0, "max": 2147483647, "group": "Physics",
+			"tooltip": "Layers the tiles collide with (same bits as Layer)."},
+		{"key": "friction", "type": "float", "default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01, "group": "Physics"},
+		{"key": "bounce", "type": "float", "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01, "group": "Physics"},
 	],
 	"Camera2D": [
 		{"key": "enabled", "type": "bool", "default": true, "tooltip": "The first enabled Camera2D in the tree is the current one."},
@@ -897,8 +915,10 @@ static func validate(doc: Variant) -> String:
 		else:
 			ids[int(n.id)] = true
 			var size := 2 if isControl(str(n.type)) or is2D(str(n.type)) else 3
-			for key in ["position", "rotation", "scale", "size", "offset", "zoom"]:
-				if n.has(key) and not _vector(n[key], size): problem[0] = "Invalid %s vector in %s." % [key, n.name]
+			for key in ["position", "rotation", "scale", "size", "offset", "zoom", "tile_size"]:
+				if n.has(key) and not _vector(n[key], 2 if key == "tile_size" else size): problem[0] = "Invalid %s vector in %s." % [key, n.name]
+			if n.has("cells") and (not n.cells is Array or n.cells.size() % 3 != 0): problem[0] = "Invalid cells in %s." % n.name
+			if n.has("tile_collision") and not n.tile_collision is Array: problem[0] = "Invalid tile collision in %s." % n.name
 			for child in n.get("children", []):
 				if not child is Dictionary: problem[0] = "Invalid child in %s." % n.name)
 	return problem[0]
@@ -912,6 +932,8 @@ static func normalize(doc: Dictionary):
 				"collision_layer", "collision_mask", "amount", "color_end", "z_index", "hframes", "vframes", "frame", "modulate",
 				"sky_top_color", "sky_horizon_color", "ground_horizon_color", "ground_bottom_color"]:
 			if n.has(key) and (n[key] is float): n[key] = int(n[key])
+		for key in ["cells", "tile_collision"]:
+			if n.get(key) is Array: n[key] = n[key].map(func(v): return int(v) if v is float else v)
 		for typeName in classChain(str(n.type)):
 			for prop in PROPERTIES.get(typeName, []):
 				if not n.has(prop.key):
@@ -1054,6 +1076,7 @@ static func fits(prop: Dictionary, value: Variant) -> bool:
 		"bool": return value is bool
 		"enum": return value is String and value in prop.get("options", [])
 		"text", "texture", "model", "part": return value is String
+		"tiles", "hidden": return value is Array
 
 	return true
 

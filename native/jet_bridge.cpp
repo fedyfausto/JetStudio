@@ -338,6 +338,60 @@ namespace{
             d.scripts.push_back({p, utf8(sources[path])});
             return int(d.scripts.size()) - 1;
         }
+        bool readTiles(const Dictionary& node, jetstudio::NodeExtras& e){
+            jetstudio::Vec3 size{16, 16, 0};
+
+            if(!vec(node, "tile_size", size) || !(size.x >= 1 && size.x <= jetstudio::MaxTileSide) || !(size.y >= 1 && size.y <= jetstudio::MaxTileSide)){
+                error = "Invalid tile size in " + String(node["name"]) + " (1 to 256 pixels)."; return false;
+            }
+
+            e.tileW = uint16_t(size.x);
+            e.tileH = uint16_t(size.y);
+            const Variant cells = node.get("cells", Array());
+
+            if(cells.get_type() != Variant::ARRAY && cells.get_type() != Variant::PACKED_INT32_ARRAY){
+                error = "Invalid cells in " + String(node["name"]) + "."; return false;
+            }
+
+            //collision: collision_enabled, and tile_collision[tile] = 0 none, 1 solid, 2 one-way
+            if(!flag(node, "collision_enabled", e.tileCollision)){ error = "Invalid collision_enabled in " + String(node["name"]) + "."; return false; }
+
+            const Variant shapes = node.get("tile_collision", Array());
+
+            if(shapes.get_type() != Variant::ARRAY || Array(shapes).size() > int64_t(jetstudio::MaxTileShapes)){
+                error = "Invalid tile collision in " + String(node["name"]) + "."; return false;
+            }
+
+            const Array kinds = shapes;
+            e.tileShapes.clear();
+
+            for(int i = 0; i < kinds.size(); ++i){
+                if(!number(kinds[i]) || int64_t(kinds[i]) < 0 || int64_t(kinds[i]) > jetstudio::TileOneWay){
+                    error = "Invalid tile collision in " + String(node["name"]) + "."; return false;
+                }
+
+                e.tileShapes.push_back(uint8_t(int64_t(kinds[i])));
+            }
+
+            const Array list = cells;
+
+            if(list.size() % 3){ error = "Invalid cells in " + String(node["name"]) + "."; return false; }
+
+            for(int i = 0; i < list.size(); i += 3){
+                if(!number(list[i]) || !number(list[i + 1]) || !number(list[i + 2])){ error = "Invalid cells in " + String(node["name"]) + "."; return false; }
+
+                const int64_t x = int64_t(list[i]), y = int64_t(list[i + 1]), tile = int64_t(list[i + 2]);
+
+                if(tile < 0 || tile > 65534 || std::abs(x) > jetstudio::MaxTileCoord || std::abs(y) > jetstudio::MaxTileCoord
+                    || !jetstudio::setTile(e, int(x), int(y), int(tile))){
+                    error = "Too many or invalid cells in " + String(node["name"]) + " (at most 65536 in the rectangle around the painted ones).";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         // Iterative on purpose, so a deep scene tree can not blow the native stack.
         bool run(const Dictionary& root){
             std::vector<std::pair<Dictionary, int32_t>> stack{{root, -1}};
@@ -362,7 +416,7 @@ namespace{
                                                    "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D",
                                                    "RigidBody3D", "Area3D", "CollisionShape3D", "CPUParticles3D", "Sprite3D", "Control",
                                                    "Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D",
-                                                   "RigidBody2D", "Area2D", "CollisionShape2D", "Timer", "AnimationPlayer"})){
+                                                   "RigidBody2D", "Area2D", "CollisionShape2D", "Timer", "AnimationPlayer", "TileMapLayer"})){
                     error = "Unsupported node type: " + String(node["type"]); return false;
                 }
 
@@ -526,8 +580,11 @@ namespace{
                 if(n.type == NodeType::MeshInstance3D) n.texture = textureIndex(node.get("albedo_texture", ""));
 
                 if(n.type == NodeType::TextureRect || n.type == NodeType::Sprite3D || n.type == NodeType::Sprite2D
-                    || n.type == NodeType::AnimatedSprite2D)
+                    || n.type == NodeType::AnimatedSprite2D || n.type == NodeType::TileMapLayer)
                     n.texture = textureIndex(node.get("texture", ""));
+
+                //TileMapLayer: tile_size, and cells as a flat [x, y, tile, ...] list (tile = atlas index)
+                if(n.type == NodeType::TileMapLayer && !readTiles(node, n.extras())) return false;
 
                 if(n.type == NodeType::WorldEnvironment) n.extras().sky_texture = textureIndex(node.get("sky_texture", ""));
 

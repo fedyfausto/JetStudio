@@ -14,6 +14,7 @@ signal canvas_edited(id: int, values: Dictionary, final: bool)
 const Document := preload("res://scripts/scene_document.gd")
 const Style := preload("res://scripts/theme.gd")
 const Icons := preload("res://scripts/icons.gd")
+const TilePalette := preload("res://scripts/tile_palette.gd")
 # Game resolution from the project hardware, see set_resolution().
 var W := 320.0
 var H := 240.0
@@ -25,7 +26,7 @@ const GIZMO_2D := 60.0
 const RING_2D := 54.0
 
 enum Tool { SELECT, MOVE, ROTATE, SCALE }
-enum Nav { NONE, ORBIT, PAN, ZOOM, FREELOOK, GIZMO, MOVE_2D, EDIT_2D }
+enum Nav { NONE, ORBIT, PAN, ZOOM, FREELOOK, GIZMO, MOVE_2D, EDIT_2D, PAINT_2D }
 
 var bridge: Object
 # Callable(node) -> [min, max] local bounds of an imported mesh part (empty if unknown).
@@ -82,6 +83,9 @@ var _drag := {}
 # [{id, position}]
 var _gizmoIcons := []
 var _hover2D := {}
+# TileMapLayer painting: the cell under the cursor (null outside), and the stroke's cells while a button is down
+var _hoverCell: Variant = null
+var _stroke := {}
 
 
 func _ready():
@@ -1073,6 +1077,10 @@ func _mouseMotion(event: InputEventMouseMotion):
 
 # Godot's 2D editor: middle or right button (or Alt+left) pans, the wheel zooms where the cursor is, left selects and drags.
 func _input2D(event: InputEvent):
+	if _paintInput(event):
+		area.accept_event()
+		return
+
 	if event is InputEventMouseButton:
 		area.grab_focus()
 		var pan: bool = event.button_index in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT] or (event.button_index == MOUSE_BUTTON_LEFT and event.alt_pressed)
@@ -1186,7 +1194,9 @@ func _drawOverlay2D(rect: Rect2):
 			overlay.draw_line(at - Vector2(8, 0), at + Vector2(8, 0), Color("ffb35c"), 2.0)
 			overlay.draw_line(at - Vector2(0, 8), at + Vector2(0, 8), Color("ffb35c"), 2.0)
 
-	_drawGizmo2D()
+	if str(type) == "TileMapLayer": _drawTileLayer(node)
+
+	if _paintLayer().is_empty(): _drawGizmo2D()
 
 	if _nav == Nav.EDIT_2D and not str(_drag.get("message", "")).is_empty():
 		var font := get_theme_default_font()
@@ -1847,3 +1857,174 @@ func _endDrag():
 	if not node.is_empty(): transform_edited.emit(selected, Document.localTransform(node), true)
 
 	overlay.queue_redraw()
+
+
+# The selected TileMapLayer while the palette's Paint is on (and not playing), or {}.
+func _paintLayer() -> Dictionary:
+	if playing or not TilePalette.painting or selected <= 0: return {}
+
+	var node := Document.find(root, selected)
+	return node if not node.is_empty() and str(node.type) == "TileMapLayer" and not str(node.get("texture", "")).is_empty() else {}
+
+
+func _tileSize(node: Dictionary) -> Vector2:
+	var size: Array = node.get("tile_size", [16.0, 16.0])
+	return Vector2(maxf(1.0, float(size[0])), maxf(1.0, float(size[1])))
+
+
+# The map cell under a point of the view: the layer's canvas transform undone, then divided by the tile size.
+func _cellAt(node: Dictionary, at: Vector2) -> Vector2i:
+	var local: Vector2 = Document.canvas_transform(root, int(node.id)).affine_inverse() * areaToCanvas(at)
+	var size := _tileSize(node)
+	return Vector2i(floori(local.x / size.x), floori(local.y / size.y))
+
+
+# Godot's TileMap painting: left button paints the palette's tile, right button erases, a drag paints a line of cells.
+# Middle button and Alt+left still pan. One stroke is one undo step.
+func _paintInput(event: InputEvent) -> bool:
+	var layer := _paintLayer()
+
+	if layer.is_empty():
+		if _hoverCell != null:
+			_hoverCell = null
+			overlay.queue_redraw()
+		return false
+
+	if event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT] and not event.alt_pressed:
+		area.grab_focus()
+
+		if event.pressed and _nav == Nav.NONE:
+			var cells := {}
+			var list: Array = layer.get("cells", [])
+
+			for i in range(0, list.size() - 2, 3): cells[Vector2i(int(list[i]), int(list[i + 1]))] = int(list[i + 2])
+
+			var cell := _cellAt(layer, event.position)
+			_stroke = {"id": int(layer.id), "erase": event.button_index == MOUSE_BUTTON_RIGHT, "cells": cells, "last": cell}
+			_nav = Nav.PAINT_2D
+			_paintCells(layer, [cell], false)
+		elif not event.pressed and _nav == Nav.PAINT_2D:
+			_nav = Nav.NONE
+			_paintCells(layer, [], true)
+			_stroke = {}
+
+		return true
+
+	if event is InputEventMouseMotion:
+		var cell := _cellAt(layer, event.position)
+		var inside := _imageRect().has_point(event.position)
+
+		if _hoverCell != (cell if inside else null):
+			_hoverCell = cell if inside else null
+			overlay.queue_redraw()
+
+		if _nav == Nav.PAINT_2D and cell != _stroke.last:
+			_paintCells(layer, _line(_stroke.last, cell), false)
+			_stroke.last = cell
+			return true
+
+	return false
+
+
+# Sets the cells of the stroke and sends the layer's whole cell list (sorted, so saved scenes diff well).
+func _paintCells(layer: Dictionary, cells: Array, final: bool):
+	if _stroke.is_empty(): return
+
+	#a click that changed nothing makes no undo step
+	if final and not _stroke.get("dirty", false): return
+
+	var changed := final
+	var tile := TilePalette.selected
+
+	for cell in cells:
+		if _stroke.erase:
+			if _stroke.cells.has(cell):
+				_stroke.cells.erase(cell)
+				changed = true
+		elif _stroke.cells.get(cell, -1) != tile:
+			_stroke.cells[cell] = tile
+			changed = true
+
+	if not changed: return
+
+	_stroke.dirty = true
+	var keys: Array = _stroke.cells.keys()
+	keys.sort_custom(func(a, b): return a.y < b.y or (a.y == b.y and a.x < b.x))
+	var flat := []
+
+	for cell in keys: flat.append_array([cell.x, cell.y, _stroke.cells[cell]])
+
+	canvas_edited.emit(int(layer.id), {"cells": flat}, final)
+
+
+# The cells on a straight line from a to b, a left out (Bresenham), so fast drags leave no gaps.
+func _line(a: Vector2i, b: Vector2i) -> Array:
+	var out := []
+	var d := Vector2i(absi(b.x - a.x), -absi(b.y - a.y))
+	var step := Vector2i(1 if a.x < b.x else -1, 1 if a.y < b.y else -1)
+	var error := d.x + d.y
+	var p := a
+
+	while p != b:
+		var e2 := 2 * error
+
+		if e2 >= d.y:
+			error += d.y
+			p.x += step.x
+
+		if e2 <= d.x:
+			error += d.x
+			p.y += step.y
+
+		out.append(p)
+
+	return out
+
+
+# The selected TileMapLayer: its grid near the cursor while painting, and the cell under the cursor.
+func _drawTileLayer(node: Dictionary):
+	var t := Document.canvas_transform(root, int(node.id))
+	var size := _tileSize(node)
+	var corner := func(x: float, y: float) -> Vector2: return canvasToArea(t * Vector2(x * size.x, y * size.y))
+
+	#its colliding cells, like Godot's collision shapes: solid ones outlined, one-way ones by their top edge
+	var shapes: Array = node.get("tile_collision", [])
+
+	if bool(node.get("collision_enabled", true)) and not shapes.is_empty():
+		var cells: Array = node.get("cells", [])
+		var color := Color(TilePalette.COLLISION_COLOR, 0.8)
+		var view := Rect2(Vector2.ZERO, area.size)
+
+		for i in range(0, mini(cells.size(), 3 * 4096) - 2, 3):
+			var tile := int(cells[i + 2])
+			var kind := int(shapes[tile]) if tile >= 0 and tile < shapes.size() else TilePalette.NONE
+
+			if kind == TilePalette.NONE: continue
+
+			var x := float(cells[i])
+			var y := float(cells[i + 1])
+			var a: Vector2 = corner.call(x, y)
+			var b: Vector2 = corner.call(x + 1, y)
+
+			if not view.grow(64).has_point(a): continue
+
+			if kind == TilePalette.ONE_WAY:
+				overlay.draw_line(a, b, color, 2.0)
+			else:
+				overlay.draw_polyline(PackedVector2Array([a, b, corner.call(x + 1, y + 1), corner.call(x, y + 1), a]), color, 1.0)
+
+	if _paintLayer().is_empty() or _hoverCell == null: return
+
+	#a 9x9 grid of cells around the cursor, when cells are big enough on the screen to see it
+	var cell: Vector2i = _hoverCell
+
+	if (corner.call(1.0, 0.0) - corner.call(0.0, 0.0)).length() >= 6.0:
+		var grid := Color(1, 1, 1, 0.15)
+
+		for i in range(-4, 6):
+			overlay.draw_line(corner.call(cell.x - 4, cell.y + i), corner.call(cell.x + 5, cell.y + i), grid)
+			overlay.draw_line(corner.call(cell.x + i, cell.y - 4), corner.call(cell.x + i, cell.y + 5), grid)
+
+	var quad := PackedVector2Array([corner.call(cell.x, cell.y), corner.call(cell.x + 1, cell.y), corner.call(cell.x + 1, cell.y + 1),
+		corner.call(cell.x, cell.y + 1), corner.call(cell.x, cell.y)])
+	overlay.draw_polyline(quad, Style.ACCENT, 2.0)

@@ -1,5 +1,6 @@
 {
 	"main_scene": "res://main.jetscene",
 	"name": "First world",
-	"target": "nano"
+	"profile": "debug",
+	"target": "device"
 }

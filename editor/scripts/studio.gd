@@ -1,6 +1,7 @@
 extends Control
 
 const Document := preload("res://scripts/scene_document.gd")
+const TilePalette := preload("res://scripts/tile_palette.gd")
 const Project := preload("res://scripts/project.gd")
 const Style := preload("res://scripts/theme.gd")
 const Icons := preload("res://scripts/icons.gd")
@@ -2577,7 +2578,7 @@ func _fileDropped(id: int, path: String):
 				n.background_mode = "Panorama"
 			, true)
 			_status("Panorama %s set." % path.get_file())
-		"TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D":
+		"TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D", "TileMapLayer":
 			_change("", true, func(): Document.find(_rootNode(), id).texture = path, true)
 			_status("Texture %s applied to %s." % [path.get_file(), node.name])
 		_:
@@ -2585,7 +2586,7 @@ func _fileDropped(id: int, path: String):
 
 	_select(id)
 
-	if str(node.type) in ["MeshInstance3D", "WorldEnvironment", "TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D"]: _offerCompression([path])
+	if str(node.type) in ["MeshInstance3D", "WorldEnvironment", "TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D", "TileMapLayer"]: _offerCompression([path])
 
 
 # A Node3D with one MeshInstance3D per OBJ part and the MTL materials, like Godot's imported scenes.
@@ -3614,7 +3615,7 @@ func _runSmoke():
 	var packPath := _rootDir().path_join(".cache/tests/smoke.jetpack")
 	_check(_exportTo(packPath), "export .jetpack")
 	var bytes := FileAccess.get_file_as_bytes(packPath)
-	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 20]), "package header JETP v20")
+	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 21]), "package header JETP v21")
 	#Visibility Range comes from GeometryInstance3D, as in Godot; Fog is on the WorldEnvironment
 	var inherited := []
 
@@ -4048,6 +4049,62 @@ func _runSmoke():
 	viewport._nav = viewport.Nav.NONE
 	viewport._drag = {}
 	_check(Document.find(_rootNode(), shipId).position[0] > 20.0, "dragging moves a Sprite2D")
+	#TileMapLayer: paint a stroke of three cells in the 2D view with the palette's tile, one undo step
+	_addNode("TileMapLayer", holderId)
+	var layerId: int = _tab().selected
+	_propertyEdited("texture", "res://models/decal.png", true)
+	_check(inspector.find_children("*", "VBoxContainer", true, false).any(func(c): return c.get_script() == TilePalette),
+		"the Inspector shows the tile palette")
+	var beforeTiles := _frame()
+	var undoSteps: int = _tab().undo.size()
+	TilePalette.painting = true
+	TilePalette.selected = 3
+	var layerAt := func(x: float, y: float) -> Vector2: return viewport.canvasToArea(Document.canvas_transform(_rootNode(), layerId) * Vector2(x, y))
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = layerAt.call(8.0, 8.0)
+	viewport._input2D(press)
+	var drag := InputEventMouseMotion.new()
+	drag.position = layerAt.call(40.0, 8.0)
+	viewport._input2D(drag)
+	var release := press.duplicate()
+	release.pressed = false
+	release.position = drag.position
+	viewport._input2D(release)
+	_check(Document.find(_rootNode(), layerId).cells == [0, 0, 3, 1, 0, 3, 2, 0, 3] and _tab().undo.size() == undoSteps + 1,
+		"a drag paints a line of cells in one undo step")
+	_check(_frame() != beforeTiles and bridge.drawn_rect(layerId).has_area(), "the TileMapLayer draws its tiles")
+	var right := press.duplicate()
+	right.button_index = MOUSE_BUTTON_RIGHT
+	right.position = layerAt.call(24.0, 8.0)
+	viewport._input2D(right)
+	var rightUp := right.duplicate()
+	rightUp.pressed = false
+	viewport._input2D(rightUp)
+	_check(Document.find(_rootNode(), layerId).cells == [0, 0, 3, 2, 0, 3], "the right button erases a cell")
+	#collision mode: clicking atlas tile 3 (of 2x2) makes it solid, again one-way
+	var palettes := inspector.find_children("*", "VBoxContainer", true, false).filter(func(c): return c.get_script() == TilePalette)
+	var palette: Object = palettes[0] if not palettes.is_empty() else null
+	var clickTile := func():
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = true
+		click.position = Vector2(1, 1) + Vector2(24, 24) * palette._scale()
+		palette._atlasInput(click)
+	palette._collision.button_pressed = true
+	clickTile.call()
+	var afterSolid: Array = Document.find(_rootNode(), layerId).get("tile_collision", [])
+	clickTile.call()
+	_check(afterSolid == [0, 0, 0, 1] and Document.find(_rootNode(), layerId).tile_collision == [0, 0, 0, 2],
+		"the palette's Collision mode cycles a tile through solid and one-way")
+	palette._collision.button_pressed = false
+	_check(not TilePalette.collisionMode, "Collision mode turns off")
+	_undo()
+	_undo()
+	_undo()
+	_undo()
+	_check((Document.find(_rootNode(), layerId).cells as Array).is_empty(), "undo removes the strokes")
 	_deleteNode(holderId)
 	#hardware
 	_check(Hardware.boards.has("nano_esp32") and Hardware.displays.has("st7796_320x480"), "hardware profiles are loaded")
@@ -4189,5 +4246,5 @@ func _runSmoke():
 		get_tree().quit(1)
 		return
 
-	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, serial monitor, wireframe view")
+	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, TileMapLayer painting and collision, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, serial monitor, wireframe view")
 	get_tree().quit()

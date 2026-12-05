@@ -356,6 +356,15 @@ The engine classes form this hierarchy. Properties use Godot names.
   starts on its own.
 - **Camera2D** (extends Node2D): `offset`, `zoom` (Vector2), `enabled`, `make_current()`. The current
   Camera2D shows its position at the screen centre; without one the canvas origin is the top-left corner.
+- **TileMapLayer** (extends Node2D): Godot's TileMapLayer with one atlas source (`source_id` 0), map
+  coordinates as Vector2 (whole numbers; there is no Vector2i): `set_cell(coords, source_id = -1,
+  atlas_coords = Vector2(-1, -1))` (source -1 or atlas (-1, -1) erases), `erase_cell(coords)`,
+  `get_cell_source_id(coords)` (-1 when empty), `get_cell_atlas_coords(coords)`, `get_used_cells()`,
+  `local_to_map(local_position)`, `map_to_local(coords)` (the cell's centre), `clear()`. A layer holds up
+  to 65536 cells in the rectangle around the painted ones. Collision: `collision_enabled`,
+  `collision_layer`, `collision_mask`, `friction`, `bounce`; atlas tiles marked solid or one-way in the
+  palette collide like a StaticBody2D (`move_and_slide()`, rigid bodies, `is_on_floor()` on them), and an
+  Area2D sees the layer in `body_entered`. Changing cells wakes sleeping rigid bodies.
 - **2D physics**: the 3D physics nodes' 2D versions, in canvas pixels with y down. **CollisionObject2D**
   (extends Node2D): `collision_layer`, `collision_mask`. **StaticBody2D**: `friction`, `bounce`.
   **CharacterBody2D**: `velocity` (Vector2), `floor_max_angle`, `move_and_slide()`, `is_on_floor()`,
