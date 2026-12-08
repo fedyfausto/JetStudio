@@ -3817,6 +3817,14 @@ func _captureAndQuit(path: String):
 		elif arg == "--dialog=hardware": projectSettings.open(project, 1)
 		elif arg == "--dialog=input": projectSettings.open(project, 2)
 		elif arg == "--dialog=autoload": projectSettings.open(project, 3)
+		elif arg == "--focus": viewport.focusSelection()
+		elif arg.begins_with("--zoom="): viewport._zoom(float(arg.trim_prefix("--zoom=")))
+		#NAME@SECONDS in the Animation panel of the selected AnimationPlayer
+		elif arg.begins_with("--animation="):
+			var wanted := arg.trim_prefix("--animation=").split("@")
+			animation_panel.animation = wanted[0]
+			animation_panel.refresh()
+			animation_panel._setTime(float(wanted[1]) if wanted.size() > 1 else 0.0)
 		#WIDTHxHEIGHT in screen pixels, not maximized
 		elif arg.begins_with("--window-size="):
 			var wanted := arg.trim_prefix("--window-size=").split("x")
