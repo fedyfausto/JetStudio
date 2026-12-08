@@ -11,6 +11,8 @@ namespace Board{
     constexpr int clock = 48, mosi = 38, dc = 9, cs = 21, reset = 12, backlight = -1;
     constexpr int spiMode = 0;
     constexpr int writeHz = 40000000;
+    // bytes per pixel on the wire: the ILI9488 takes RGB888 over SPI (18 bits used)
+    constexpr int pixelBytes = 2;
 }
 
 class LGFX : public lgfx::LGFX_Device{

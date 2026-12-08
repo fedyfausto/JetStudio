@@ -3,7 +3,7 @@
 // From CubeCoders' JetExamples (components/esp32_jet/S3Scanout.hpp), MIT, see hardware/LICENSE.JetExamples.
 // Eight prepared rows keep SPI busy while the producer sleeps and core 0 rasterizes.
 // Each row sets its own address window, so a field only writes its own (every other) rows.
-// The panel bus belongs to the scanout from begin() to finish().
+// The panel bus belongs to the scanout from begin() to finish(). Rows go out through send() (main.cpp).
 // init() and the submit calls must run on the core that owns the interrupt.
 #include "generated_board.hpp"
 #include <atomic>
@@ -20,11 +20,12 @@ class S3Scanout{
     public:
         static constexpr unsigned Capacity = 8, Fields = 2;
         unsigned Width = 0, Height = 0;
-        uint16_t* rows[Capacity] = {};
+        // Board::pixelBytes per pixel, as the panel takes them
+        uint8_t* rows[Capacity] = {};
         unsigned underruns = 0;
 
         // `a` and `b`: DMA-capable rows of `width` pixels; the other six are allocated here.
-        bool init(LGFX* display, uint16_t* a, uint16_t* b, unsigned width, unsigned height){
+        bool init(LGFX* display, uint8_t* a, uint8_t* b, unsigned width, unsigned height){
             tft = display; rows[0] = a; rows[1] = b;
             Width = width; Height = height;
             ownerCore = xPortGetCoreID();
@@ -39,7 +40,7 @@ class S3Scanout{
             if(*enable != 0) return false;
 
             for(unsigned i = 2; i < Capacity; ++i){
-                rows[i] = (uint16_t*)heap_caps_aligned_alloc(16, Width * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+                rows[i] = (uint8_t*)heap_caps_aligned_alloc(16, Width * Board::pixelBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
 
                 if(!rows[i]){ releaseRows(); return false; }
             }
@@ -63,7 +64,7 @@ class S3Scanout{
             *enable = 0; *clear = UINT32_MAX;
         }
         unsigned freeSlots() const{ return Capacity - (produced.load() - consumed.load()); }
-        uint16_t* nextRow(){ return rows[produced.load() % Capacity]; }
+        uint8_t* nextRow(){ return rows[produced.load() % Capacity]; }
         void publish(){ produced.fetch_add(1, std::memory_order_release); }
         void kick(){
             //only the producer task and this core's ISR touch the panel.
@@ -111,7 +112,7 @@ class S3Scanout{
             tft->setAddrWindow(0, parity + row * Fields, Width, 1);
             *clear = GDMA_OUT_TOTAL_EOF_CH0_INT_CLR;
             *enable = GDMA_OUT_TOTAL_EOF_CH0_INT_ENA;
-            tft->writePixelsDMA(rows[row % Capacity], Width, false);
+            send(tft, rows[row % Capacity], Width);
         }
         static void interrupt(void* arg){ static_cast<S3Scanout*>(arg)->completed(); }
         void completed(){

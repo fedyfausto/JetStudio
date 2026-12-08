@@ -1,0 +1,22 @@
+{
+  "name": "ILI9488 3.5\" 320×480",
+  "controller": "ILI9488",
+  "panel": [
+    320,
+    480
+  ],
+  "memory": [
+    320,
+    480
+  ],
+  "offset": [
+    0,
+    0
+  ],
+  "invert": false,
+  "rgb_order": false,
+  "spi_hz": 40000000,
+  "spi_mode": 0,
+  "verified": true,
+  "notes": "Over SPI the ILI9488 takes 18 bits per pixel, so the firmware sends 3 bytes per pixel. Tested on the Nano ESP32 at 40 MHz (JetRun about 21 fps, a field takes 48 ms); 80 MHz garbles the image. For speed at 480x320, prefer the ST7796."
+}

@@ -257,7 +257,7 @@ def copyReleaseFiles(out):
     for path in ["LICENSE", "README.md", "docs", "hardware", "runtime", "cmake/JetSources.cmake", "firmware", "firmware_stm32",
                  "tools/tasks.py", "tools/hardware.py", "third_party/Jet/src", "third_party/Jet/LICENSE",
                  "examples/first_world", "examples/jet_blaster", "examples/jetrun", "examples/physics_demo",
-                 "examples/textured_boxes"]:
+                 "examples/textured_boxes", "examples/tropical_island", "examples/skeleton_demo"]:
         source, target = ROOT / path, out / path
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -271,6 +271,7 @@ def copyReleaseFiles(out):
     shutil.copy2(ROOT / "third_party/godot/LICENSE.txt", licenses / "Godot.LICENSE.txt")
     shutil.copy2(ROOT / "third_party/godot/COPYRIGHT.txt", licenses / "Godot.COPYRIGHT.txt")
     shutil.copy2(ROOT / "third_party/godot-cpp/LICENSE.md", licenses / "godot-cpp.LICENSE.md")
+    shutil.copy2(ROOT / "third_party/godot/thirdparty/meshoptimizer/LICENSE.md", licenses / "meshoptimizer.LICENSE.md")
 
 
 # The editor project packed and appended to a Godot template, so one file starts Jet Studio.

@@ -9,7 +9,7 @@ const ORIENTATION_NAMES := ["Landscape", "Portrait", "Landscape (flipped)", "Por
 const DISPLAY_PINS := ["sck", "mosi", "cs", "dc", "reset", "backlight"]
 const PIN_NAMES := {"sck": "SCK (clock)", "mosi": "MOSI / SDA", "cs": "CS", "dc": "DC / RS", "reset": "RESET", "backlight": "Backlight"}
 const OPTIONAL_PINS := ["reset", "backlight"]
-const CONTROLLERS := ["ILI9341", "ST7789", "ST7796", "GC9A01", "ST7735S"]
+const CONTROLLERS := ["ILI9341", "ST7789", "ST7796", "ILI9488", "GC9A01", "ST7735S"]
 const CUSTOM_DISPLAY := {"name": "Custom", "controller": "ILI9341", "panel": [240, 320], "memory": [240, 320],
 	"offset": [0, 0], "invert": false, "rgb_order": false, "spi_hz": 40000000, "spi_mode": 0,
 	"notes": "Choose controller, panel size (in portrait), offset and colors."}
@@ -149,6 +149,9 @@ static func problems(hw: Dictionary, buttons: Dictionary = {}) -> Array:
 		var pin := int(buttons[action])
 
 		if used.has(pin): out.append("The %s button pin is also the display's %s pin." % [action, PIN_NAMES[used[pin]]])
+
+	if platform(hw) == "stm32" and str(displayOf(hw).get("controller", "")) == "ILI9488":
+		out.append("The ILI9488 works on ESP32 boards only for now.")
 
 	var size := resolution(hw)
 

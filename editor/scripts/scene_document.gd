@@ -4,7 +4,7 @@ extends RefCounted
 const VERSION := 2
 const TYPES := ["Node", "Node3D", "MeshInstance3D", "Sprite3D", "Camera3D", "DirectionalLight3D", "WorldEnvironment",
 	"Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D", "CollisionShape2D", "Control", "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "CollisionShape3D",
-	"CPUParticles3D", "Timer", "AnimationPlayer"]
+	"CPUParticles3D", "Timer", "AnimationPlayer", "Skeleton3D", "BoneAttachment3D"]
 const BASE := {"Node": "", "Node3D": "Node", "GeometryInstance3D": "Node3D", "MeshInstance3D": "GeometryInstance3D", "Camera3D": "Node3D",
 	"DirectionalLight3D": "Node3D", "WorldEnvironment": "Node", "Control": "Node", "Label": "Control",
 	"TextureRect": "Control", "ColorRect": "Control", "CollisionObject3D": "Node3D", "PhysicsBody3D": "CollisionObject3D",
@@ -13,11 +13,13 @@ const BASE := {"Node": "", "Node3D": "Node", "GeometryInstance3D": "Node3D", "Me
 	"Node2D": "Node", "Sprite2D": "Node2D", "AnimatedSprite2D": "Node2D", "Camera2D": "Node2D",
 	"CollisionObject2D": "Node2D", "PhysicsBody2D": "CollisionObject2D", "StaticBody2D": "PhysicsBody2D",
 	"CharacterBody2D": "PhysicsBody2D", "RigidBody2D": "PhysicsBody2D", "Area2D": "CollisionObject2D", "CollisionShape2D": "Node2D",
-	"Timer": "Node", "AnimationPlayer": "Node"}
+	"Timer": "Node", "AnimationPlayer": "Node", "Skeleton3D": "Node3D", "BoneAttachment3D": "Node3D"}
 # Base classes shown in the class tree but not instantiable.
 const ABSTRACT := ["GeometryInstance3D", "CollisionObject3D", "PhysicsBody3D", "CollisionObject2D", "PhysicsBody2D"]
 const BODIES := ["StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D"]
 const DESCRIPTIONS := {
+	"Skeleton3D": "The bones of an imported glTF model (its skin). Its BoneAttachment3D children follow the bones when an AnimationPlayer plays the model's animations.",
+	"BoneAttachment3D": "Follows a bone of its parent Skeleton3D. The parts of an imported model hang from one each (rigid skinning); add your own to carry a sword or a hat.",
 	"Node": "Base node. Useful to organize the scene or for global logic scripts.",
 	"Node3D": "3D object with a transform (position, rotation, scale). Base of all 3D nodes.",
 	"GeometryInstance3D": "Base of the 3D nodes Jet draws (MeshInstance3D, Sprite3D): their Visibility Range hides or fades them by distance.",
@@ -57,7 +59,7 @@ const MESH_ICONS := {"Box": "BoxMesh", "Sphere": "SphereMesh", "Plane": "PlaneMe
 	"Cylinder": "CylinderMesh", "Capsule": "CapsuleMesh", "Quad": "QuadMesh", "Torus": "TorusMesh", "File": "ArrayMesh"}
 const SHADING := ["Gouraud", "Flat", "Unlit", "Phong", "Additive", "Water", "Subtract", "Multiply"]
 const IMAGE_EXTENSIONS := ["png"]
-const MODEL_EXTENSIONS := ["obj"]
+const MODEL_EXTENSIONS := ["obj", "glb", "gltf"]
 # Bitmap font cell of the runtime (runtime/font_data.hpp), for 2D gizmos.
 const FONT_SIZE := Vector2i(7, 15)
 const SCREEN := Vector2i(320, 240)
@@ -89,11 +91,15 @@ const IMPORT_OPTIONS := {
 		{"key": "scale", "type": "float", "default": 1.0, "min": 0.0001, "max": 1000.0, "step": 0.0001,
 			"tooltip": "Factor from file units to meters (e.g. 0.01 for models in centimeters)."},
 		{"key": "mirror_x", "label": "Mirror X", "type": "bool", "default": false,
-			"tooltip": "Mirrors the model on the X axis (exports with a flipped coordinate system)."},
+			"tooltip": "Mirrors the model on the X axis (exports with a flipped coordinate system). OBJ files only."},
 		{"key": "flip_faces", "label": "Flip Faces", "type": "bool", "default": false,
-			"tooltip": "Reverses the winding of faces and normals (models that look inside out or hollow)."},
+			"tooltip": "Reverses the winding of faces and normals (models that look inside out or hollow). OBJ files only."},
 		{"key": "flip_v", "label": "Flip V", "type": "bool", "default": false,
-			"tooltip": "Do not flip the V coordinate of the UVs (textures already stored top to bottom)."},
+			"tooltip": "Do not flip the V coordinate of the UVs (textures already stored top to bottom). OBJ files only."},
+		{"key": "reduce", "label": "Keep Triangles", "type": "int", "default": 100, "min": 5, "max": 100, "suffix": "%",
+			"tooltip": "Simplifies the model when it is imported (meshoptimizer), for models too heavy for the board:\nthe percentage of triangles kept. Pieces too small for what is left merge together. The OBJ file is not changed."},
+		{"key": "generate_lods", "label": "Generate LODs", "type": "bool", "default": true,
+			"tooltip": "As in Godot: up to three simpler versions of each part (half, a quarter, an eighth of the triangles).\nFar away the runtime draws the simplest one that still looks the same, which saves raster time on the board."},
 	],
 }
 
@@ -141,12 +147,18 @@ const PROPERTIES := {
 			"tooltip": "Fade: the node dissolves from End to End + End Margin."},
 		{"key": "visibility_range_fade_mode", "label": "Fade Mode", "type": "enum", "default": "Disabled", "options": ["Disabled", "Self"],
 			"group": "Visibility Range", "tooltip": "Disabled: the node appears and disappears at once. Self: it fades over the margins."},
+		{"key": "lod_bias", "label": "LOD Bias", "type": "float", "default": 1.0, "min": 0.1, "max": 25.5, "step": 0.1, "group": "LOD",
+			"tooltip": "Models imported with Generate LODs switch to their simpler versions when the change is under a pixel on the screen.\nHigher keeps the detailed mesh farther away (as in Godot)."},
 	],
 	"MeshInstance3D": [
 		{"key": "mesh", "type": "enum", "default": "Box", "options": MESHES, "group": "Mesh",
 			"tooltip": "Primitive to draw (Godot default sizes: 1 m cube, 0.5 m radius sphere...)."},
 		{"key": "segments", "type": "int", "default": 12, "min": 3, "max": 48, "group": "Mesh", "visible_if": {"mesh": ["Sphere", "Cylinder", "Capsule"]},
 			"tooltip": "Subdivisions: higher = smoother, but more triangles to draw on the microcontroller."},
+		{"key": "subdivide_width", "label": "Subdivide Width", "type": "int", "default": 0, "min": 0, "max": 63, "group": "Mesh",
+			"visible_if": {"mesh": ["Plane"]}, "tooltip": "Extra cuts across the plane (Godot's PlaneMesh). Big surfaces such as a sea need tiles:\non the board each triangle gets one depth for fog and sorting."},
+		{"key": "subdivide_depth", "label": "Subdivide Depth", "type": "int", "default": 0, "min": 0, "max": 63, "group": "Mesh",
+			"visible_if": {"mesh": ["Plane"]}, "tooltip": "Extra cuts along the plane (Godot's PlaneMesh)."},
 		{"key": "mesh_file", "label": "File", "type": "model", "default": "", "group": "Mesh", "visible_if": {"mesh": ["File"]},
 			"tooltip": "OBJ model of the project. Dragging it into the scene creates one node per part."},
 		{"key": "mesh_part", "label": "Part", "type": "part", "default": "", "group": "Mesh", "visible_if": {"mesh": ["File"]},
@@ -178,6 +190,11 @@ const PROPERTIES := {
 			"tooltip": "Opacity (1 = opaque). Below 1, the surface does not hide what is behind it."},
 		{"key": "specular", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01, "group": "Material",
 			"visible_if": {"shading": ["Phong", "Water"]}, "tooltip": "Phong: highlight intensity. Water: ripple amplitude."},
+		{"key": "water_mirror_at_point", "label": "Mirror at Point", "type": "bool", "default": false, "group": "Material",
+			"visible_if": {"shading": ["Water"]},
+			"tooltip": "Reflections mirror around the line through Mirror Point on the water, such as the centre of an island,\nso what stands there is reflected right below it (Jet's tropical island). It wins over Mirror at Far Edge."},
+		{"key": "water_mirror_point", "label": "Mirror Point", "type": "vector3", "default": [0.0, 0.0, 0.0], "step": 0.1, "suffix": "m", "group": "Material",
+			"visible_if": {"shading": ["Water"], "water_mirror_at_point": ["true"]}, "tooltip": "A point in the world; only x and z are used (the water's height is y)."},
 		{"key": "water_far_edge", "label": "Mirror at Far Edge", "type": "bool", "default": false, "group": "Material",
 			"visible_if": {"shading": ["Water"]},
 			"tooltip": "Reflections mirror around the water's far edge on the screen instead of the horizon,\nso what stands on the far shore of a lake is reflected right below it (Jet's waterYBias)."},
@@ -318,9 +335,21 @@ const PROPERTIES := {
 			"tooltip": "Bodies only land on it from above (its -y side) and pass through from below: jump-through platforms."},
 		{"key": "disabled", "type": "bool", "default": false},
 	],
+	"Skeleton3D": [
+		{"key": "skeleton", "type": "text", "default": "",
+			"tooltip": "The imported skin, set when the model is dropped into the scene: res://model.glb#skin0."},
+	],
+	"BoneAttachment3D": [
+		{"key": "bone_name", "label": "Bone Name", "type": "text", "default": "",
+			"tooltip": "The bone of the parent Skeleton3D this node follows while the model's animations play."},
+	],
 	"AnimationPlayer": [
+		{"key": "library", "type": "text", "default": "",
+			"tooltip": "Plays the animations imported with a glTF model (res://model.glb#skin0): play(\"Run\") from a script."},
 		{"key": "speed_scale", "label": "Speed Scale", "type": "float", "default": 1.0, "min": -100.0, "max": 100.0, "step": 0.01,
 			"tooltip": "Multiplies the speed of every animation (negative: backwards)."},
+		{"key": "playback_default_blend_time", "label": "Default Blend Time", "type": "float", "default": 0.0, "min": 0.0, "max": 60.0,
+			"step": 0.01, "tooltip": "Seconds of crossfade when play() switches animation: the old one fades out while the new one starts. play(name, blend) overrides it."},
 	],
 	"Timer": [
 		{"key": "wait_time", "type": "float", "default": 1.0, "min": 0.001, "max": 100000.0, "step": 0.001, "suffix": "s",
@@ -559,7 +588,12 @@ static func modelPaths(root: Dictionary) -> Array:
 	var paths := []
 	walk(root, func(n, _p, _d):
 		var path := str(n.get("mesh_file", ""))
-		if str(n.get("mesh", "")) == "File" and not path.is_empty() and not path in paths: paths.append(path))
+		if str(n.get("mesh", "")) == "File" and not path.is_empty() and not path in paths: paths.append(path)
+		#a Skeleton3D's skin and an AnimationPlayer's library come from a glTF model too: res://model.glb#skin0
+		for key in ["skeleton", "library"]:
+			var reference := str(n.get(key, ""))
+			var model := reference.substr(0, reference.rfind("#")) if reference.rfind("#") > 0 else ""
+			if not model.is_empty() and not model in paths: paths.append(model))
 	return paths
 
 

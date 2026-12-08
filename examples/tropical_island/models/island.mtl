@@ -1,0 +1,35 @@
+newmtl Grass
+Kd 0.330 0.620 0.220
+
+newmtl GrassDark
+Kd 0.270 0.520 0.180
+
+newmtl Sand
+Kd 0.930 0.830 0.580
+
+newmtl SandDark
+Kd 0.860 0.740 0.500
+
+newmtl Shore
+Kd 0.950 0.890 0.700
+
+newmtl ShoreDark
+Kd 0.880 0.800 0.600
+
+newmtl Rock
+Kd 0.500 0.480 0.450
+
+newmtl RockDark
+Kd 0.400 0.380 0.360
+
+newmtl Trunk
+Kd 0.550 0.400 0.240
+
+newmtl TrunkDark
+Kd 0.450 0.320 0.190
+
+newmtl Leaf
+Kd 0.200 0.620 0.240
+
+newmtl LeafDark
+Kd 0.130 0.480 0.180

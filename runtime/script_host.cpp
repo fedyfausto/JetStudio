@@ -23,7 +23,8 @@ namespace jetstudio{
             OneWayCollision, WaitTime, Autostart, Paused, TimeLeft, CurrentAnimation, CurrentAnimationPosition, CurrentAnimationLength,
             Autoplay, VisibilityRangeBegin, VisibilityRangeBeginMargin, VisibilityRangeEnd, VisibilityRangeEndMargin,
             VisibilityRangeFadeMode, FogEnabled, FogDepthBegin, FogDepthEnd, LensFlare, CrtScanlines, CrtIntensity, CelShading,
-            CelShadingBands, Fxaa, Bloom, Pixelate, ChromaticAberration, MotionBlur, BlendMode, MeshShading, PropertyCount
+            CelShadingBands, Fxaa, Bloom, Pixelate, ChromaticAberration, MotionBlur, BlendMode, MeshShading, LodBias, WaterMirrorPoint, PlaybackDefaultBlendTime,
+            PropertyCount
         };
         const char* const property_names[PropertyCount] = {
             "name", "position", "rotation", "rotation_degrees", "scale", "visible", "global_position",
@@ -38,7 +39,8 @@ namespace jetstudio{
             "current_animation_position", "current_animation_length", "autoplay", "visibility_range_begin",
             "visibility_range_begin_margin", "visibility_range_end", "visibility_range_end_margin", "visibility_range_fade_mode",
             "fog_enabled", "fog_depth_begin", "fog_depth_end", "lens_flare", "crt_scanlines", "crt_intensity", "cel_shading",
-            "cel_shading_bands", "fxaa", "bloom", "pixelate", "chromatic_aberration", "motion_blur", "blend_mode", "shading"};
+            "cel_shading_bands", "fxaa", "bloom", "pixelate", "chromatic_aberration", "motion_blur", "blend_mode", "shading", "lod_bias", "water_mirror_point",
+            "playback_default_blend_time"};
 
         enum Method : int{
             GetNode, GetNodeOrNull, GetParent, GetChildren, GetChild, GetChildCount, FindChild, QueueFree,
@@ -92,11 +94,12 @@ namespace jetstudio{
                 //Godot's base of MeshInstance3D and Sprite3D
                 add("GeometryInstance3D", "Node3D",
                     {{"visibility_range_begin", Type::Float}, {"visibility_range_begin_margin", Type::Float}, {"visibility_range_end", Type::Float},
-                     {"visibility_range_end_margin", Type::Float}, {"visibility_range_fade_mode", Type::Int}}, {});
+                     {"visibility_range_end_margin", Type::Float}, {"visibility_range_fade_mode", Type::Int}, {"lod_bias", Type::Float}}, {});
                 c.back().constants = {{"VISIBILITY_RANGE_FADE_DISABLED", 0}, {"VISIBILITY_RANGE_FADE_SELF", 1},
                                       {"VISIBILITY_RANGE_FADE_DEPENDENCIES", 2}};
                 add("MeshInstance3D", "GeometryInstance3D", {{"color", Type::Color}, {"alpha", Type::Float}, {"uv_offset", Type::Vector3},
-                    {"uv_scale", Type::Vector3}, {"perspective_correct", Type::Bool}, {"texture_filter", Type::Int}, {"shading", Type::Int}}, {});
+                    {"uv_scale", Type::Vector3}, {"perspective_correct", Type::Bool}, {"texture_filter", Type::Int}, {"shading", Type::Int},
+                    {"water_mirror_point", Type::Vector3}}, {});
                 //the Inspector's Shading, in its order
                 c.back().constants = {{"SHADING_GOURAUD", 0}, {"SHADING_FLAT", 1}, {"SHADING_UNLIT", 2}, {"SHADING_PHONG", 3},
                                       {"SHADING_ADDITIVE", 4}, {"SHADING_WATER", 5}, {"SHADING_SUBTRACT", 6}, {"SHADING_MULTIPLY", 7}};
@@ -181,7 +184,8 @@ namespace jetstudio{
                     {{"start", 0, 1}, {"stop", 0, 0}, {"is_stopped", 0, 0, Type::Bool}}, {{"timeout", {}}});
                 add("AnimationPlayer", "Node",
                     {{"current_animation", Type::String}, {"current_animation_position", Type::Float, true},
-                     {"current_animation_length", Type::Float, true}, {"autoplay", Type::String}, {"speed_scale", Type::Float}},
+                     {"current_animation_length", Type::Float, true}, {"autoplay", Type::String}, {"speed_scale", Type::Float},
+                     {"playback_default_blend_time", Type::Float}},
                     {{"play", 0, 4}, {"play_backwards", 0, 2}, {"stop", 0, 1}, {"pause", 0, 0}, {"is_playing", 0, 0, Type::Bool},
                      {"seek", 1, 2}, {"has_animation", 1, 1, Type::Bool}, {"get_animation_list", 0, 0, Type::Array}},
                     {{"animation_started", {"anim_name"}}, {"animation_finished", {"anim_name"}}});
@@ -236,9 +240,11 @@ namespace jetstudio{
                 case AnimationName: return type == NodeType::AnimatedSprite2D;
                 case SpeedScale: return type == NodeType::AnimatedSprite2D || type == NodeType::AnimationPlayer;
                 case CurrentAnimation: case CurrentAnimationPosition: case CurrentAnimationLength: case Autoplay:
+                case PlaybackDefaultBlendTime:
                     return type == NodeType::AnimationPlayer;
                 case Zoom: case Enabled: return type == NodeType::Camera2D;
-                case UvOffset: case UvScale: case PerspectiveCorrect: case TextureFilter: case MeshShading: return type == NodeType::MeshInstance3D;
+                case UvOffset: case UvScale: case PerspectiveCorrect: case TextureFilter: case MeshShading: case WaterMirrorPoint:
+                    return type == NodeType::MeshInstance3D;
                 case BlendMode: return isNode2d(type) || is_control(type);
                 case Text: return type == NodeType::Label;
                 case Size: return is_control(type);
@@ -249,7 +255,7 @@ namespace jetstudio{
                 case MotionBlur:
                     return type == NodeType::WorldEnvironment;
                 case VisibilityRangeBegin: case VisibilityRangeBeginMargin: case VisibilityRangeEnd: case VisibilityRangeEndMargin:
-                case VisibilityRangeFadeMode:
+                case VisibilityRangeFadeMode: case LodBias:
                     return type == NodeType::MeshInstance3D || type == NodeType::Sprite3D;
                 case Velocity: case FloorMaxAngle: return physics::isCharacter(type);
                 case LinearVelocity: case AngularVelocity: case Mass: case GravityScale: case Freeze: case Sleeping: return physics::isRigid(type);
@@ -624,6 +630,8 @@ namespace jetstudio{
             case VisibilityRangeEnd: out = Value(d.visibility_end / 100.0f); break;
             case VisibilityRangeEndMargin: out = Value(d.visibility_end_margin / 100.0f); break;
             case VisibilityRangeFadeMode: out = Value(jetscript::Int(d.visibility_fade ? 1 : 0)); break;
+            //stored in tenths
+            case LodBias: out = Value(d.lod_bias / 10.0f); break;
             case MeshAlpha: out = Value(d.alpha); break;
             case UvOffset: out = Value(jetscript::Vector3{d.uv_offset[0], d.uv_offset[1], 0}); break;
             case UvScale: out = Value(jetscript::Vector3{d.uv_scale[0], d.uv_scale[1], 1}); break;
@@ -631,6 +639,7 @@ namespace jetstudio{
             //Godot: 0 nearest, 1 linear
             case TextureFilter: out = Value(jetscript::Int(d.bilinear ? 1 : 0)); break;
             case MeshShading: out = Value(jetscript::Int(d.shading)); break;
+            case WaterMirrorPoint: out = Value(fromVec(d.more().water_point)); break;
             case BlendMode: out = Value(jetscript::Int(d.blend_mode)); break;
             case Text: out = Value(d.more().text); break;
             case Size: out = Value(to2(d.more().size)); break;
@@ -646,6 +655,7 @@ namespace jetstudio{
             case Paused: out = Value(d.more().paused); break;
             case SpeedScale: out = Value(d.more().speed_scale); break;
             case Autoplay: out = Value(d.more().animation); break;
+            case PlaybackDefaultBlendTime: out = Value(d.more().default_blend); break;
             case CurrentAnimation: case CurrentAnimationPosition: case CurrentAnimationLength:{
                 //Godot: the animation playing (or paused partway), "" otherwise.
                 const auto& e = d.more();
@@ -881,6 +891,7 @@ namespace jetstudio{
             case Paused: ok = expect(Type::Bool); if(ok) d.extras().paused = v.truthy(); break;
             case SpeedScale: ok = number(d.extras().speed_scale, -100, 100); break;
             case Autoplay: ok = expect(Type::String); if(ok) d.extras().animation = std::string(v.asString()); break;
+            case PlaybackDefaultBlendTime: ok = number(d.extras().default_blend, 0, 60); break;
             case CurrentAnimation:
                 ok = expect(Type::String);
 
@@ -996,6 +1007,14 @@ namespace jetstudio{
                 d.visibility_fade = v.asInt() != 0;
                 break;
             case MeshAlpha: ok = number(d.alpha, 0, 1); break;
+            case LodBias:{
+                float bias = 1;
+                ok = number(bias, 0.1f, 25.5f);
+
+                if(ok) d.lod_bias = uint8_t(std::lround(bias * 10));
+
+                break;
+            }
             case UvOffset: case UvScale:{
                 //only x and y are used. Godot's uv1_offset/uv1_scale are Vector3 too.
                 Vec3 uv;
@@ -1030,6 +1049,14 @@ namespace jetstudio{
                 if(!ok) error = "texture_filter must be 0 (nearest) or 1 (linear).";
                 else d.bilinear = v.asInt() == 1;
                 break;
+            case WaterMirrorPoint:{
+                Vec3 point;
+                ok = vector(point, 100000);
+
+                if(ok) d.extras().water_point = point;
+
+                break;
+            }
             case MeshShading:
                 ok = v.type() == Type::Int && v.asInt() >= 0 && v.asInt() <= jetscript::Int(Shading::Multiply);
 
@@ -1343,15 +1370,17 @@ namespace jetstudio{
                 if(count >= 1 && !argString(0, name)) return Status::Error;
 
                 if(node.d.type == NodeType::AnimationPlayer){
-                    //Godot's play(name, custom_blend, custom_speed, from_end); blending is not supported.
-                    float speed = 1;
+                    //Godot's play(name, custom_blend, custom_speed, from_end); a negative blend uses the default
+                    float blend = -1, speed = 1;
+
+                    if(count >= 2 && !number(1, blend)) return Status::Error;
 
                     if(count >= 3 && !number(2, speed)) return Status::Error;
 
                     //as speed_scale: a huge speed would run the time to infinity
                     speed = std::clamp(speed, -100.0f, 100.0f);
 
-                    if(!runtime_->playPlayer(node, name, speed, count >= 4 && args[3].truthy())){
+                    if(!runtime_->playPlayer(node, name, speed, count >= 4 && args[3].truthy(), std::min(blend, 60.0f))){
                         error = name.empty() ? "AnimationPlayer has no animation to play." : "Animation not found: '" + std::string(name) + "'.";
                         return Status::Error;
                     }
@@ -1427,7 +1456,11 @@ namespace jetstudio{
                     return Status::Ok;
                 }
 
-                if(!runtime_->playPlayer(node, name, -1, true)){
+                float blend = -1;
+
+                if(count >= 2 && !number(1, blend)) return Status::Error;
+
+                if(!runtime_->playPlayer(node, name, -1, true, std::min(blend, 60.0f))){
                     error = name.empty() ? "AnimationPlayer has no animation to play." : "Animation not found: '" + std::string(name) + "'.";
                     return Status::Error;
                 }

@@ -6,7 +6,7 @@
 // Scripts travel as bytecode so devices only need the VM. Everything is validated again after decoding.
 namespace jetstudio{
     namespace{
-        constexpr uint32_t Magic = 0x5054454a, Version = 20;
+        constexpr uint32_t Magic = 0x5054454a, Version = 22;
 
         struct Writer{
             std::vector<uint8_t> out;
@@ -176,6 +176,43 @@ namespace jetstudio{
             w.u32(uint32_t(m.indices.size()));
 
             for(uint16_t i : m.indices) w.u16(i);
+
+            //version 21: generated LODs
+            w.u8(uint8_t(m.lods.size()));
+
+            for(const auto& lod : m.lods){
+                w.f32(lod.error);
+                w.u32(uint32_t(lod.indices.size()));
+
+                for(uint16_t i : lod.indices) w.u16(i);
+            }
+        }
+
+        //version 22: skeletons of imported glTF models and their animations
+        w.u32(uint32_t(d.skeletons.size()));
+
+        for(const auto& s : d.skeletons){
+            w.str(s.path);
+            w.u16(uint16_t(s.bones.size()));
+
+            for(const auto& b : s.bones){
+                w.str(b.name); w.u16(uint16_t(b.parent)); w.vec(b.position); w.vec(b.scale);
+                w.f32(b.rotation.x); w.f32(b.rotation.y); w.f32(b.rotation.z); w.f32(b.rotation.w);
+            }
+
+            w.u16(uint16_t(s.clips.size()));
+
+            for(const auto& c : s.clips){
+                w.str(c.name); w.f32(c.length); w.u16(uint16_t(c.channels.size()));
+
+                for(const auto& ch : c.channels){
+                    w.u16(ch.bone); w.u8(uint8_t(ch.kind | (ch.step ? 4 : 0))); w.u32(uint32_t(ch.times.size()));
+
+                    for(float t : ch.times) w.f32(t);
+
+                    for(float v : ch.values) w.f32(v);
+                }
+            }
         }
 
         auto writeNodes = [&](const std::vector<NodeDesc>& nodes, const std::vector<SceneConnection>& connections){
@@ -216,11 +253,16 @@ namespace jetstudio{
                 w.u8(uint8_t((e.crt ? 1 : 0) | (e.cel_shading ? 2 : 0) | (e.fxaa ? 4 : 0) | (e.bloom ? 8 : 0) | (e.pixelate ? 16 : 0)
                              | (e.chromatic ? 32 : 0) | (e.motion_blur ? 64 : 0)));
                 w.u8(e.crt_intensity); w.u8(e.cel_bits);
+                //version 21
+                w.u8(n.lod_bias); w.u8(e.subdivide[0]); w.u8(e.subdivide[1]); w.u8(e.water_at_point ? 1 : 0); w.vec(e.water_point);
+                //version 22
+                w.u16(uint16_t(e.skeleton)); w.str(e.bone_name); w.str(e.library); w.f32(e.default_blend);
                 //AnimationPlayer
                 w.u16(uint16_t(n.more().playerAnimations.size()));
 
                 for(const auto& a : n.more().playerAnimations){
-                    w.str(a.name); w.f32(a.length); w.u8(a.loop); w.u16(uint16_t(a.tracks.size()));
+                    w.str(a.name); w.f32(a.length); w.u8(a.loop); w.u16(uint16_t(a.skeleton)); w.u16(uint16_t(a.clip));
+                    w.u16(uint16_t(a.tracks.size()));
 
                     for(const auto& t : a.tracks){
                         w.str(t.path); w.str(t.property); w.u8(t.interpolation); w.u32(uint32_t(t.keys.size()));
@@ -364,6 +406,19 @@ namespace jetstudio{
                 e.crt_intensity = r.u8(); e.cel_bits = r.u8();
             }
 
+            if(r.version >= 21){
+                n.lod_bias = r.u8(); e.subdivide[0] = r.u8(); e.subdivide[1] = r.u8();
+                const uint8_t atPoint = r.u8();
+                e.water_at_point = atPoint == 1;
+                e.water_point = r.vec();
+
+                if(atPoint > 1 || n.lod_bias == 0 || !e.water_point.finite()) r.ok = false;
+            }
+
+            if(r.version >= 22){
+                e.skeleton = int16_t(r.u16()); e.bone_name = r.str(80); e.library = r.str(512); e.default_blend = r.f32();
+            }
+
             e.crt = postFlags & 1; e.cel_shading = (postFlags & 2) != 0; e.fxaa = (postFlags & 4) != 0; e.bloom = (postFlags & 8) != 0;
             e.pixelate = (postFlags & 16) != 0; e.chromatic = (postFlags & 32) != 0; e.motion_blur = (postFlags & 64) != 0;
 
@@ -378,6 +433,11 @@ namespace jetstudio{
             for(uint16_t i = 0; i < animations && r.ok; ++i){
                 Animation a;
                 a.name = r.str(80); a.length = r.f32(); a.loop = r.u8();
+
+                if(r.version >= 22){
+                    a.skeleton = int16_t(r.u16()); a.clip = int16_t(r.u16());
+                }
+
                 const uint16_t tracks = r.u16();
 
                 if(tracks > MaxTracks) r.ok = false;
@@ -411,7 +471,7 @@ namespace jetstudio{
             n.script = int32_t(r.u32());
             const uint32_t overrides = r.u32();
 
-            if(type > uint8_t(NodeType::AnimationPlayer) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
+            if(type > uint8_t(NodeType::BoneAttachment3D) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
                 || cull > uint8_t(CullMode::Disabled) || draw_order > uint8_t(DrawOrder::OnTop)
                 || background > uint8_t(Background::Panorama) || flags > 127
                 || visible > 1 || current > 1 || overrides > 256){ error = "Invalid node in the package."; return false; }
@@ -426,7 +486,10 @@ namespace jetstudio{
                 n.overrides.push_back(std::move(o));
             }
 
-            if(usesExtras(n.type)) n.extras() = std::move(e);
+            //a MeshInstance3D keeps them only for a subdivided Plane or a water mirror point
+            const bool meshExtras = n.type == NodeType::MeshInstance3D && (e.subdivide[0] || e.subdivide[1] || e.water_at_point);
+
+            if(usesExtras(n.type) || meshExtras) n.extras() = std::move(e);
 
             nodes.push_back(std::move(n));
         }
@@ -459,7 +522,7 @@ namespace jetstudio{
         r.version = r.u32();
 
         if(r.version < 18 || r.version > Version){
-            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 20): export the project again.";
+            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 22): export the project again.";
             return false;
         }
 
@@ -559,7 +622,79 @@ namespace jetstudio{
 
             for(auto& index : m.indices) index = r.u16();
 
+            if(r.version >= 21){
+                const uint8_t lods = r.u8();
+
+                if(lods > 3){ error = "Invalid model in the package."; return false; }
+                m.lods.resize(lods);
+
+                for(auto& lod : m.lods){
+                    lod.error = r.f32();
+                    const uint32_t count = r.u32();
+
+                    if(count > indices){ error = "Invalid model in the package."; return false; }
+                    lod.indices.resize(count);
+
+                    for(auto& index : lod.indices) index = r.u16();
+                }
+            }
+
             d.meshes.push_back(std::move(m));
+        }
+
+        if(r.version >= 22){
+            const uint32_t skeletons = r.u32();
+
+            if(skeletons > MaxSkeletons){ error = "Too many skeletons in the package."; return false; }
+
+            for(uint32_t i = 0; i < skeletons && r.ok; ++i){
+                SkeletonAsset s;
+                s.path = r.str(512);
+                const uint16_t bones = r.u16();
+
+                if(bones > MaxBones){ error = "Invalid skeleton in the package."; return false; }
+
+                s.bones.resize(bones);
+
+                for(auto& b : s.bones){
+                    b.name = r.str(80); b.parent = int16_t(r.u16()); b.position = r.vec(); b.scale = r.vec();
+                    b.rotation.x = r.f32(); b.rotation.y = r.f32(); b.rotation.z = r.f32(); b.rotation.w = r.f32();
+                }
+
+                const uint16_t clips = r.u16();
+
+                if(clips > MaxAnimations){ error = "Invalid skeleton in the package."; return false; }
+
+                s.clips.resize(clips);
+
+                for(auto& c : s.clips){
+                    c.name = r.str(80); c.length = r.f32();
+                    const uint16_t channels = r.u16();
+
+                    if(channels > 3 * MaxBones){ error = "Invalid animation in the package."; return false; }
+
+                    c.channels.resize(channels);
+
+                    for(auto& ch : c.channels){
+                        ch.bone = r.u16();
+                        const uint8_t kind = r.u8();
+                        ch.kind = kind & 3; ch.step = (kind & 4) != 0;
+                        const uint32_t keys = r.u32();
+
+                        if(keys > MaxKeys || ch.kind > 2 || kind > 7){ error = "Invalid animation in the package."; return false; }
+
+                        ch.times.resize(keys);
+
+                        for(auto& t : ch.times) t = r.f32();
+
+                        ch.values.resize(size_t(keys) * (ch.kind == 1 ? 4 : 3));
+
+                        for(auto& v : ch.values) v = r.f32();
+                    }
+                }
+
+                d.skeletons.push_back(std::move(s));
+            }
         }
 
         d.path = r.str(512);

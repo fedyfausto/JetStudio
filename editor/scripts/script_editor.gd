@@ -133,6 +133,8 @@ func _ready():
 	_empty.text = "No script open.\n\nOpen a .jet file from the FileSystem dock (double-click),\nclick a node's script icon, or create a new script\nfrom the File menu or with the 'Attach Script' button in the Scene dock."
 	_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty.clip_text = true
 	_empty.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_empty.add_theme_color_override("font_color", Style.MUTED)
 	_holder.add_child(_empty)

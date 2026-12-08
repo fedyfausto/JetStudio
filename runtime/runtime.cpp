@@ -77,6 +77,9 @@ namespace jetstudio{
             return mesh;
         }
 
+        // A generated LOD keeps only the vertices its triangles use: Jet transforms every vertex of what it draws.
+        Renderer::Object* makeLodObject(const MeshAsset& asset, size_t level, Renderer::Material* material);
+
         // Z is mirrored, so the winding is reversed too to keep faces pointing outwards in Jet's left-handed space.
         Renderer::Object* makeObject(const std::vector<MeshVertex>& vertices, const std::vector<uint16_t>& indices, Renderer::Material* material){
             auto* mesh = new Renderer::Object();
@@ -96,6 +99,25 @@ namespace jetstudio{
             for(size_t i = 0; i + 2 < indices.size(); i += 3) mesh->addTriangle(indices[i], indices[i + 2], indices[i + 1], material);
 
             return mesh;
+        }
+
+        Renderer::Object* makeLodObject(const MeshAsset& asset, size_t level, Renderer::Material* material){
+            const auto& lod = asset.lods[level];
+            std::vector<int32_t> remap(asset.vertices.size(), -1);
+            std::vector<MeshVertex> vertices;
+            std::vector<uint16_t> indices;
+            indices.reserve(lod.indices.size());
+
+            for(uint16_t i : lod.indices){
+                if(remap[i] < 0){
+                    remap[i] = int32_t(vertices.size());
+                    vertices.push_back(asset.vertices[i]);
+                }
+
+                indices.push_back(uint16_t(remap[i]));
+            }
+
+            return makeObject(vertices, indices, material);
         }
 
         // Godot's QuadMesh: 1x1 m facing +Z, one-sided unless cull is Disabled.
@@ -198,6 +220,8 @@ namespace jetstudio{
             case NodeType::CollisionShape2D: return "CollisionShape2D";
             case NodeType::Timer: return "Timer";
             case NodeType::AnimationPlayer: return "AnimationPlayer";
+            case NodeType::Skeleton3D: return "Skeleton3D";
+            case NodeType::BoneAttachment3D: return "BoneAttachment3D";
         }
 
         return "Node";
@@ -299,6 +323,40 @@ namespace jetstudio{
 
         if(d.meshes.size() > MaxMeshAssets) return fail("At most 128 models per scene.");
 
+        if(d.skeletons.size() > MaxSkeletons) return fail("At most 16 skeletons per scene.");
+
+        for(const auto& s : d.skeletons){
+            const size_t bones = s.bones.size();
+            bool ok = bones > 0 && bones <= MaxBones && s.clips.size() <= MaxAnimations;
+
+            for(size_t b = 0; b < bones && ok; ++b){
+                //parents form a tree: walking up ends at a root within `bones` steps
+                int p = s.bones[b].parent;
+                size_t steps = 0;
+
+                while(p >= 0 && size_t(p) < bones && steps++ <= bones) p = s.bones[size_t(p)].parent;
+
+                const auto& bone = s.bones[b];
+                ok = p == -1 && steps <= bones && bounded(bone.position, 10000) && bone.scale.finite() && std::isfinite(bone.rotation.x)
+                    && std::isfinite(bone.rotation.y) && std::isfinite(bone.rotation.z) && std::isfinite(bone.rotation.w);
+            }
+
+            for(const auto& c : s.clips){
+                ok = ok && std::isfinite(c.length) && c.length >= 0 && c.length <= 10000 && !c.name.empty();
+
+                for(const auto& ch : c.channels){
+                    const size_t width = ch.kind == 1 ? 4 : 3;
+                    ok = ok && ch.bone < bones && ch.kind <= 2 && !ch.times.empty() && ch.values.size() == ch.times.size() * width;
+
+                    for(size_t k = 0; ok && k < ch.times.size(); ++k) ok = std::isfinite(ch.times[k]) && (k == 0 || ch.times[k] >= ch.times[k - 1]);
+
+                    for(float v : ch.values) ok = ok && std::isfinite(v) && std::abs(v) < 1e6f;
+                }
+            }
+
+            if(!ok) return fail("Invalid skeleton: " + s.path);
+        }
+
         size_t totalVertices = 0;
 
         for(const auto& m : d.meshes){
@@ -308,6 +366,15 @@ namespace jetstudio{
                 return fail("Invalid model: " + m.path);
 
             for(uint16_t i : m.indices) if(i >= m.vertices.size()) return fail("Invalid model: " + m.path);
+
+            if(m.lods.size() > 3) return fail("Invalid model: " + m.path);
+
+            for(const auto& lod : m.lods){
+                if(lod.indices.empty() || lod.indices.size() % 3 || lod.indices.size() > m.indices.size() || !std::isfinite(lod.error)
+                    || lod.error < 0) return fail("Invalid model: " + m.path);
+
+                for(uint16_t i : lod.indices) if(i >= m.vertices.size()) return fail("Invalid model: " + m.path);
+            }
 
             for(const auto& v : m.vertices)
                 if(!bounded(v.position, 1000) || !v.normal.finite() || !std::isfinite(v.u) || !std::isfinite(v.v) || std::abs(v.u) > 1000
@@ -354,16 +421,27 @@ namespace jetstudio{
 
                 if(!siblings.insert(std::to_string(n.parent) + "/" + n.name).second) return fail("Two sibling nodes have the same name: " + n.name);
 
-                if(uint8_t(n.type) > uint8_t(NodeType::AnimationPlayer)) return fail("Unsupported node type.");
+                if(uint8_t(n.type) > uint8_t(NodeType::BoneAttachment3D)) return fail("Unsupported node type.");
+
+                if(n.type == NodeType::Skeleton3D && (n.more().skeleton < -1 || n.more().skeleton >= int(d.skeletons.size())))
+                    return fail("Skeleton3D without its model: " + n.name);
 
                 if(n.type == NodeType::AnimationPlayer){
                     const auto& animations = n.more().playerAnimations;
 
                     if(animations.size() > MaxAnimations) return fail("At most 64 animations in " + n.name + ".");
 
+                    if(!std::isfinite(n.more().default_blend) || n.more().default_blend < 0 || n.more().default_blend > 60)
+                        return fail("Invalid default blend time in " + n.name + " (0 to 60 seconds).");
+
                     for(const auto& a : animations){
                         bool ok = !a.name.empty() && a.name.size() <= 80 && std::isfinite(a.length) && a.length > 0 && a.length <= 10000
                             && a.loop <= 2 && a.tracks.size() <= MaxTracks;
+
+                        //an imported clip names its skeleton's clip, and has no tracks of its own
+                        if(a.skeleton != -1 || a.clip != -1)
+                            ok = ok && a.skeleton >= 0 && size_t(a.skeleton) < d.skeletons.size() && a.clip >= 0
+                                && size_t(a.clip) < d.skeletons[size_t(a.skeleton)].clips.size() && a.tracks.empty();
 
                         for(const auto& t : a.tracks){
                             ok = ok && t.path.size() <= 256 && t.property.size() <= 80 && t.interpolation <= 1 && t.keys.size() <= MaxKeys;
@@ -597,11 +675,28 @@ namespace jetstudio{
             case Shape::Box: return Primitives::createCube(100, 100, 100, material);
             case Shape::Sphere: return Primitives::createSphere(50, d.segments, material);
             case Shape::Plane:{
-                //Jet's plane faces down: turned up like Godot's PlaneMesh, so back-face culling keeps it seen from above
-                Renderer::Object* mesh = Primitives::createPlane(200, 200, material);
+                //Godot's PlaneMesh: 2 m, facing up, subdivided into a grid (one depth per triangle on the boards, so big
+                //surfaces such as a sea need tiles for fog and sorting). Jet's createPlane faces down.
+                const int columns = d.more().subdivide[0] + 1, rows = d.more().subdivide[1] + 1;
+                auto* mesh = new Renderer::Object();
 
-                for(auto& t : mesh->triangles) std::swap(t.v2, t.v3);
+                for(int z = 0; z <= rows; ++z)
+                    for(int x = 0; x <= columns; ++x){
+                        Renderer::Object::Vertex v;
+                        v.position = {int32_t(-100 + 200 * x / columns), 0, int32_t(-100 + 200 * z / rows)};
+                        v.uv = {int32_t(FIXED_POINT_SCALE * x / columns), int32_t(FIXED_POINT_SCALE * z / rows)};
+                        v.normal = {0, FIXED_POINT_SCALE, 0};
+                        mesh->addVertex(v);
+                    }
 
+                for(int z = 0; z < rows; ++z)
+                    for(int x = 0; x < columns; ++x){
+                        const auto a = uint16_t(z * (columns + 1) + x), b = uint16_t(a + columns + 1);
+                        mesh->addTriangle(a, b, uint16_t(a + 1), material);
+                        mesh->addTriangle(uint16_t(a + 1), b, uint16_t(b + 1), material);
+                    }
+
+                mesh->calculateBoundingBox();
                 return mesh;
             }
             case Shape::Pyramid:{
@@ -805,6 +900,8 @@ namespace jetstudio{
         vm_->forget(n.d.id);
 
         if(n.object){
+            n.object->lodMeshes.clear();
+            n.lodHeads.clear();
             auto& drawn = scene_.getObjects();
             drawn.erase(std::remove(drawn.begin(), drawn.end(), n.object), drawn.end());
             objects_.erase(std::find_if(objects_.begin(), objects_.end(), [&](const auto& o){ return o.get() == n.object; }));
@@ -889,25 +986,47 @@ namespace jetstudio{
         const bool segmented = d.shape == Shape::Sphere || d.shape == Shape::Cylinder || d.shape == Shape::Capsule || d.shape == Shape::Torus;
         //front-face culling is a reversed winding (see applyMaterial), so it is part of the copy.
         const bool flip = d.cull == CullMode::Front;
-        const std::array<int32_t, 11> key{int32_t(d.shape), segmented ? int32_t(d.segments) : 0, d.shape == Shape::Mesh ? d.mesh : -1,
-            q(s.x), q(s.y), q(s.z), q(d.uv_scale[0]), q(d.uv_scale[1]), q(d.uv_offset[0]), q(d.uv_offset[1]), flip};
-        const auto found = sharedMeshes_.find(key);
-        Renderer::Object::SharedMesh mesh = found != sharedMeshes_.end() ? found->second.lock() : nullptr;
+        const int32_t detail = segmented ? int32_t(d.segments) : d.shape == Shape::Plane ? d.more().subdivide[0] << 8 | d.more().subdivide[1] : 0;
+        std::array<int32_t, 12> key{int32_t(d.shape), detail, d.shape == Shape::Mesh ? d.mesh : -1,
+            q(s.x), q(s.y), q(s.z), q(d.uv_scale[0]), q(d.uv_scale[1]), q(d.uv_offset[0]), q(d.uv_offset[1]), flip, 0};
+        //level 0 is the full mesh, the others the model's generated LODs
+        auto copy = [&](int level){
+            key[11] = level;
+            const auto found = sharedMeshes_.find(key);
+            Renderer::Object::SharedMesh mesh = found != sharedMeshes_.end() ? found->second.lock() : nullptr;
 
-        if(!mesh){
+            if(mesh) return mesh;
+
             //objects spawned at many different scales would leave an expired entry each
             for(auto it = sharedMeshes_.begin(); it != sharedMeshes_.end();) it = it->second.expired() ? sharedMeshes_.erase(it) : std::next(it);
 
-            std::unique_ptr<Renderer::Object> geometry(makeMesh(d, &sharedMaterial_));
+            std::unique_ptr<Renderer::Object> geometry(level ? makeLodObject(description_.meshes[size_t(d.mesh)], size_t(level - 1), &sharedMaterial_)
+                                                             : makeMesh(d, &sharedMaterial_));
             bakeVertices(geometry->vertices, s, d.uv_scale, d.uv_offset);
 
             if(flip) for(auto& t : geometry->triangles) std::swap(t.v2, t.v3);
 
             mesh = Renderer::Object::freezeMesh(std::move(*geometry));
             sharedMeshes_[key] = mesh;
+            return mesh;
+        };
+        const Renderer::Object::SharedMesh mesh = copy(0);
+        n.object->addInstance(mesh, {}, n.material);
+        n.object->lodMeshes.clear();
+        n.lodHeads.clear();
+
+        if(d.shape == Shape::Mesh){
+            const size_t levels = description_.meshes[size_t(d.mesh)].lods.size();
+
+            for(size_t level = 1; level <= levels; ++level){
+                auto head = std::make_unique<Renderer::Object>();
+                head->addInstance(copy(int(level)), {}, n.material);
+                head->calculateBoundingBox();
+                n.object->lodMeshes.push_back(head.get());
+                n.lodHeads.push_back(std::move(head));
+            }
         }
 
-        n.object->addInstance(mesh, {}, n.material);
         n.object->calculateBoundingBox();
         n.flipped = flip;
         n.bakedScale = s;
@@ -927,6 +1046,8 @@ namespace jetstudio{
         //that geometry stays unscaled in baseVertices for the next changes; most meshes never get here.
         if(!object.instances.empty()){
             object.instances.clear();
+            object.lodMeshes.clear();
+            n.lodHeads.clear();
             std::unique_ptr<Renderer::Object> fresh(makeMesh(n.d, n.material));
             object.triangles = std::move(fresh->triangles);
 
@@ -974,7 +1095,10 @@ namespace jetstudio{
         auto& m = *n.material;
         m.shadingMode = modes[uint8_t(d.shading)];
         m.alpha = uint8_t(std::lround(std::clamp(d.alpha, 0.0f, 1.0f) * 255));
-        m.specular = uint8_t(std::lround(std::clamp(d.specular, 0.0f, 1.0f) * 255));
+        //as the Inspector shows it: a Phong highlight or the water's ripples. Jet would add a highlight to Gouraud and Flat
+        //too, and any specular there turns off its once-per-object lighting, the fast path.
+        const bool specular = d.shading == Shading::Phong || d.shading == Shading::Water;
+        m.specular = specular ? uint8_t(std::lround(std::clamp(d.specular, 0.0f, 1.0f) * 255)) : 0;
         m.specularExponent = d.shininess;
         m.diffuse = uint8_t(std::lround(std::clamp(d.diffuse, 0.0f, 1.0f) * 255));
         m.perspectiveCorrect = d.perspective;
@@ -1624,6 +1748,10 @@ namespace jetstudio{
                 if(playing_ && n.d.type == NodeType::AnimatedSprite2D && n.d.more().autoplay && !n.d.more().playing) playAnimation(n, {});
 
                 if(playing_ && n.d.type == NodeType::Timer && n.d.more().autoplay && !n.d.more().playing) startTimer(n);
+
+                if(n.d.type == NodeType::AnimationPlayer && !n.d.more().library.empty()) addLibrary(n);
+
+                if(n.d.type == NodeType::BoneAttachment3D) bindBone(n);
 
                 if(playing_ && n.d.type == NodeType::AnimationPlayer && !n.d.more().animation.empty() && !n.d.more().playing)
                     playPlayer(n, n.d.more().animation, 1, false);
@@ -2479,6 +2607,32 @@ namespace jetstudio{
         return false;
     }
 
+    // Godot picks a mesh LOD from its error in pixels: the coarsest level that moves the surface by less than one pixel
+    // (lod_bias divides that). Jet's own pick is by distance, so its distance term is turned off and each node's
+    // lodBias is the level.
+    void Runtime::selectLods(){
+        const float focal = height_ * 0.5f / std::tan(radians(viewFov_) * 0.5f);
+        bool any = false;
+
+        for(auto& n : nodes_){
+            if(n.freed || !n.object || n.lodHeads.empty()) continue;
+
+            const auto& lods = description_.meshes[size_t(n.d.mesh)].lods;
+            const float distance = std::max((n.world.origin - viewOrigin_).length(), 0.01f);
+            const float scale = std::max({std::abs(n.bakedScale.x), std::abs(n.bakedScale.y), std::abs(n.bakedScale.z)});
+            const float bias = std::max<int>(1, n.d.lod_bias) / 10.0f;
+            int level = 0;
+
+            for(size_t k = std::min(lods.size(), n.lodHeads.size()); k > 0; --k)
+                if(lods[k - 1].error * scale * focal / distance * bias <= 1){ level = int(k); break; }
+
+            n.object->lodBias = int8_t(level);
+            any = true;
+        }
+
+        scene_.lodScale = any ? INT32_MAX : 0;
+    }
+
     void Runtime::aimWaterReflections(){
         //Jet's mirror axis, Scene::prepareFrame's waterlineY
         int32_t cx, sx, cy, sy, cz, sz;
@@ -2488,19 +2642,33 @@ namespace jetstudio{
         const float focal = height_ * 0.5f / std::tan(radians(viewFov_) * 0.5f);
 
         for(auto& n : nodes_){
-            if(n.freed || !n.inTree || !n.worldVisible || !n.object || !n.material || n.d.shading != Shading::Water || !n.d.water_far_edge)
-                continue;
+            const bool atPoint = n.d.more().water_at_point;
 
-            //the far edge: the highest row of the water's vertices in front of the camera
+            if(n.freed || !n.inTree || !n.worldVisible || !n.object || !n.material || n.d.shading != Shading::Water) continue;
+
+            if(!n.d.water_far_edge && !atPoint){
+                n.material->waterYBias = 0;
+                n.material->waterReflectionMaxY = -1;
+                continue;
+            }
+
+            //the mirror line's row: the point, on the water's height, or the highest row of the water's vertices in front
             const Renderer::Object& geometry = n.object->instances.empty() ? *n.object : *n.object->instances[0].mesh;
             const Basis rotation = n.world.basis.orthonormalized();
             float shore = 1e9f;
-
-            for(const auto& vertex : geometry.vertices){
-                const auto& p = vertex.position;
-                const Vec3 v = toView.xform(n.world.origin + rotation.xform(Vec3{p.x / JetUnits, p.y / JetUnits, -p.z / JetUnits}) - viewOrigin_);
+            auto onScreen = [&](Vec3 world){
+                const Vec3 v = toView.xform(world - viewOrigin_);
 
                 if(v.z < -0.05f) shore = std::min(shore, height_ * 0.5f - v.y / -v.z * focal);
+            };
+
+            if(atPoint){
+                onScreen({n.d.more().water_point.x, n.world.origin.y, n.d.more().water_point.z});
+            } else {
+                for(const auto& vertex : geometry.vertices){
+                    const auto& p = vertex.position;
+                    onScreen(n.world.origin + rotation.xform(Vec3{p.x / JetUnits, p.y / JetUnits, -p.z / JetUnits}));
+                }
             }
 
             auto& m = *n.material;
@@ -3077,11 +3245,31 @@ namespace jetstudio{
         prepareBackground();
         updateReflections();
         aimWaterReflections();
-        scene_.getRenderer()->reflectBuffer = const_cast<uint16_t*>(reflect_);
+        selectLods();
 
         if(!queuesReserved_) reserveTriangleQueues();
 
+#if FIELD_BUFFERS
+        scene_.getRenderer()->reflectBuffer = const_cast<uint16_t*>(reflect_);
         scene_.render(executor_);
+#else
+        //the PC draws whole frames: Water reflects the previous one, as the boards reflect the previous field, so a sea
+        //drawn first as Background still shows the island. A still editor view draws twice, never one edit behind.
+        bool water = false;
+
+        for(const auto& n : nodes_) water = water || (!n.freed && n.object && n.worldVisible && n.d.shading == Shading::Water);
+
+        const size_t pixels = size_t(bufferWidth()) * bufferRows();
+
+        if(!water) previousFrame_.clear();
+
+        for(int pass = water && (!playing_ || previousFrame_.size() != pixels) ? 2 : 1; pass > 0; --pass){
+            scene_.getRenderer()->reflectBuffer = previousFrame_.size() == pixels ? previousFrame_.data() : nullptr;
+            scene_.render(executor_);
+
+            if(water) previousFrame_.assign(target_, target_ + pixels);
+        }
+#endif
         //after the raster bands joined, as JetExamples' RenderEffects
         renderParticles();
         drawOverlay();
@@ -3115,6 +3303,117 @@ namespace jetstudio{
     void Runtime::set_framebuffer(uint16_t* buffer){
         target_ = buffer ? buffer : color_.data();
         scene_.setFramebuffer(target_);
+    }
+
+    namespace{
+        // A ray straight down from `from` against a triangle (either side): the distance to the hit, negative for none.
+        float downHit(Vec3 from, Vec3 a, Vec3 b, Vec3 c){
+            const Vec3 down{0, -1, 0};
+            const Vec3 e1 = b - a, e2 = c - a;
+            const Vec3 p = down.cross(e2);
+            const float det = e1.dot(p);
+
+            if(std::abs(det) < 1e-12f) return -1;
+
+            const Vec3 s = from - a;
+            const float u = s.dot(p) / det;
+
+            if(u < 0 || u > 1) return -1;
+
+            const Vec3 q = s.cross(e1);
+            const float v = down.dot(q) / det;
+
+            if(v < 0 || u + v > 1) return -1;
+
+            return e2.dot(q) / det;
+        }
+    }
+
+    bool Runtime::floor_drop(uint32_t id, float& drop) const{
+#if MAX_PICK_QUERIES == 0
+        //device builds: an editor tool
+        (void)id; (void)drop;
+        return false;
+#else
+        const int root = indexOf(id);
+
+        if(root < 0 || !isNode3d(nodes_[size_t(root)].d.type)) return false;
+
+        //the node and its children move together: they are not the floor
+        std::vector<uint8_t> moving(nodes_.size(), 0);
+        std::vector<int> pending{root};
+
+        while(!pending.empty()){
+            const int i = pending.back();
+            pending.pop_back();
+            moving[size_t(i)] = 1;
+
+            for(int child : nodes_[size_t(i)].children) pending.push_back(child);
+        }
+
+        //a mesh's triangles in world space, from the geometry Jet draws
+        std::vector<Vec3> triangles;
+        auto geometry = [&](const Live& n){
+            triangles.clear();
+            const auto& d = n.d;
+
+            if(n.freed || !n.worldVisible || d.type != NodeType::MeshInstance3D || (d.shape == Shape::Mesh && d.mesh < 0)) return;
+
+            std::unique_ptr<Renderer::Object> mesh(makeMesh(d, nullptr));
+
+            if(!mesh) return;
+
+            for(const auto& t : mesh->triangles)
+                for(uint16_t v : {t.v1, t.v2, t.v3}){
+                    const auto& p = mesh->vertices[v].position;
+                    triangles.push_back(n.world.xform(Vec3{float(p.x), float(p.y), -float(p.z)} * (1 / JetUnits)));
+                }
+        };
+
+        Vec3 low{1e30f, 1e30f, 1e30f}, high{-1e30f, -1e30f, -1e30f};
+
+        for(size_t i = 0; i < nodes_.size(); ++i){
+            if(!moving[i]) continue;
+
+            geometry(nodes_[i]);
+
+            for(const Vec3& p : triangles){
+                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+            }
+        }
+
+        //nothing drawn: the origin is the bottom
+        if(low.x > high.x) low = high = nodes_[size_t(root)].world.origin;
+
+        //rays from a little above the bottom (a model sunk into the ground comes up), at the centre and near the corners
+        const float start = low.y + std::min(0.5f, (high.y - low.y) * 0.5f) + 0.001f;
+        const float cx = (low.x + high.x) * 0.5f, cz = (low.z + high.z) * 0.5f, dx = (high.x - low.x) * 0.4f, dz = (high.z - low.z) * 0.4f;
+        const Vec3 rays[5] = {{cx, start, cz}, {cx - dx, start, cz - dz}, {cx + dx, start, cz - dz}, {cx - dx, start, cz + dz}, {cx + dx, start, cz + dz}};
+        float top = 0;
+        bool found = false;
+
+        for(size_t i = 0; i < nodes_.size(); ++i){
+            if(moving[i]) continue;
+
+            geometry(nodes_[i]);
+
+            for(size_t t = 0; t + 2 < triangles.size(); t += 3)
+                for(const Vec3& ray : rays){
+                    const float distance = downHit(ray, triangles[t], triangles[t + 1], triangles[t + 2]);
+
+                    if(distance < 0 || (found && ray.y - distance <= top)) continue;
+
+                    top = ray.y - distance;
+                    found = true;
+                }
+        }
+
+        //the highest support under it
+        if(found) drop = top - low.y;
+
+        return found;
+#endif
     }
 
     int Runtime::pick(int x, int y){

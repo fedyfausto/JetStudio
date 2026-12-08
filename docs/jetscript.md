@@ -298,10 +298,13 @@ The engine classes form this hierarchy. Properties use Godot names.
   `visibility_range_begin_margin`, `visibility_range_end`, `visibility_range_end_margin` (metres, 0 = no limit,
   up to 655), `visibility_range_fade_mode` (`VISIBILITY_RANGE_FADE_DISABLED` or `_SELF`; `_DEPENDENCIES` works as
   `_SELF`). Outside the range the node is not drawn; with `_SELF` it dissolves from `end` to `end + end_margin` and
-  appears from `begin - begin_margin` to `begin`.
+  appears from `begin - begin_margin` to `begin`. `lod_bias` (0.1 to 25.5): higher keeps an imported model's
+  detailed mesh farther away.
 - **MeshInstance3D** (extends GeometryInstance3D): `color`, `alpha`, `uv_offset`, `uv_scale`
   (Vector3, x and y used), `perspective_correct`, `texture_filter` (0 nearest, 1 linear), `shading` (the Inspector's
-  Shading: `MeshInstance3D.SHADING_GOURAUD`, `_FLAT`, `_UNLIT`, `_PHONG`, `_ADDITIVE`, `_WATER`, `_SUBTRACT`, `_MULTIPLY`).
+  Shading: `MeshInstance3D.SHADING_GOURAUD`, `_FLAT`, `_UNLIT`, `_PHONG`, `_ADDITIVE`, `_WATER`, `_SUBTRACT`, `_MULTIPLY`),
+  `water_mirror_point` (Vector3: with Mirror at Point, the water mirrors around this point; moving it with the camera
+  keeps the shore facing it reflected).
 - **Sprite3D** (extends GeometryInstance3D): `frame`, `hframes`, `vframes`, `flip_h`, `flip_v`, `pixel_size`,
   `modulate`. One frame of its texture's sprite sheet (left to right, then top to bottom) as a quad,
   unlit and double-sided; setting `frame` animates it. Billboard is set in the Inspector.
@@ -393,15 +396,21 @@ The engine classes form this hierarchy. Properties use Godot names.
   `Tween.EASE_IN EASE_OUT EASE_IN_OUT EASE_OUT_IN`. Numbers, Vector2, Vector3 and Color are interpolated, ints stay
   ints. Tweens run after the scripts' `_process()`; once finished or killed they are no longer valid, and adding to
   a tween that has started is an error (`stop()` it first), as in Godot.
+- **Skeleton3D** (extends Node3D) and **BoneAttachment3D** (extends Node3D): the bones of an imported glTF model,
+  and the nodes that follow them while the model's animations play (a child of a BoneAttachment3D moves with its bone).
 - **AnimationPlayer** (extends Node), as in Godot 4: `play(name = "", custom_blend = -1, custom_speed = 1.0,
   from_end = false)` (no name: the current one, or the autoplay one; the same animation resumes where it was),
-  `play_backwards(name = "")`, `stop(keep_state = false)` (back to the start), `pause()`, `is_playing()`,
-  `seek(seconds, update = false)`, `has_animation(name)`, `get_animation_list()`, `current_animation`,
-  `current_animation_position` and `current_animation_length` (read only), `autoplay`, `speed_scale`. Signals
-  `animation_started(anim_name)` and `animation_finished(anim_name)` (not for looping animations). Track paths
-  start from the player's parent (Godot's default root node); a property track sets an engine property
-  (`"position:x"` animates one component) or a script variable; method keys run after the frame's animations,
-  with the other deferred calls. Blending and the RESET animation are not supported.
+  `play_backwards(name = "", custom_blend = -1)`, `stop(keep_state = false)` (back to the start), `pause()`,
+  `is_playing()`, `seek(seconds, update = false)`, `has_animation(name)`, `get_animation_list()`,
+  `current_animation`, `current_animation_position` and `current_animation_length` (read only), `autoplay`,
+  `speed_scale`, `playback_default_blend_time`. Signals `animation_started(anim_name)` and
+  `animation_finished(anim_name)` (not for looping animations). Switching animation while one plays crossfades over
+  `custom_blend` seconds (negative: `playback_default_blend_time`, 0 by default): the old animation keeps running and
+  fades out, on the tracks both animate (same node and property) and on the bones of a model. With a `library` (set
+  when a glTF model is dropped into the scene) it also plays the model's animations, by name, looping as set in the
+  Animation panel (Loop by default). Track paths start from the player's parent (Godot's default root node); a
+  property track sets an engine property (`"position:x"` animates one component) or a script variable; method keys
+  run after the frame's animations, with the other deferred calls. The RESET animation is not supported.
 - **Control** (extends Node; 2D nodes drawn over the 3D scene, in screen pixels
   of the display, 320×240 unless the project hardware sets another resolution): `position` and `size` (Vector2, a Vector3
   is accepted too; position is relative to a parent Control), `visible`, `alpha`, `blend_mode` (as Node2D's), `show()`, `hide()`. A plain Control draws

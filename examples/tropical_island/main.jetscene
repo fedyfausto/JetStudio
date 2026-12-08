@@ -1,0 +1,321 @@
+{
+	"format": "jetscene",
+	"version": 2,
+	"root": {
+		"id": 1,
+		"name": "TropicalIsland",
+		"type": "Node3D",
+		"children": [
+			{
+				"id": 18,
+				"name": "WorldEnvironment",
+				"type": "WorldEnvironment",
+				"background_mode": "Gradient",
+				"sky_top_color": 2064344,
+				"sky_horizon_color": 13036799,
+				"ground_horizon_color": 6277590,
+				"ground_bottom_color": 1798022,
+				"background_color": 8374511,
+				"ambient_color": 9082792,
+				"children": []
+			},
+			{
+				"id": 19,
+				"name": "Sun",
+				"type": "DirectionalLight3D",
+				"rotation": [
+					-12.0,
+					205.0,
+					0.0
+				],
+				"light_energy": 1.15,
+				"light_color": 16773590,
+				"lens_flare": true,
+				"children": []
+			},
+			{
+				"id": 20,
+				"name": "Sea",
+				"type": "MeshInstance3D",
+				"mesh": "Plane",
+				"subdivide_width": 5,
+				"subdivide_depth": 5,
+				"scale": [
+					48.0,
+					1.0,
+					48.0
+				],
+				"color": 1746616,
+				"shading": "Water",
+				"alpha": 0.63,
+				"specular": 0.12,
+				"draw_order": "Background",
+				"water_mirror_at_point": true,
+				"water_mirror_point": [
+					0.0,
+					0.0,
+					0.0
+				],
+				"children": []
+			},
+			{
+				"id": 21,
+				"name": "Land",
+				"type": "Node3D",
+				"children": [
+					{
+						"id": 2,
+						"name": "Grass",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_Grass",
+						"color": 5545528,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 3,
+						"name": "GrassDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_GrassDark",
+						"color": 4556078,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 4,
+						"name": "Sand",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_Sand",
+						"color": 15586452,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 5,
+						"name": "SandDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_SandDark",
+						"color": 14400896,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 6,
+						"name": "Shore",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_Shore",
+						"color": 15918002,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 7,
+						"name": "ShoreDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Island_ShoreDark",
+						"color": 14732441,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 8,
+						"name": "Rock",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Rocks_Rock",
+						"color": 8419955,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 9,
+						"name": "RockDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Rocks_RockDark",
+						"color": 6709596,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 10,
+						"name": "Trunk",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Trunks_Trunk",
+						"color": 9201213,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 11,
+						"name": "TrunkDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Trunks_TrunkDark",
+						"color": 7557680,
+						"shading": "Flat",
+						"children": []
+					},
+					{
+						"id": 12,
+						"name": "Leaf",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Leaves_Leaf",
+						"color": 3382845,
+						"shading": "Flat",
+						"cull_mode": "Disabled",
+						"children": []
+					},
+					{
+						"id": 13,
+						"name": "LeafDark",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/island.obj",
+						"mesh_part": "Leaves_LeafDark",
+						"color": 2193966,
+						"shading": "Flat",
+						"cull_mode": "Disabled",
+						"children": []
+					}
+				]
+			},
+			{
+				"id": 17,
+				"name": "Lighthouse",
+				"type": "Node3D",
+				"position": [
+					-3.0,
+					1.4588780368603902,
+					-3.4
+				],
+				"children": [
+					{
+						"id": 14,
+						"name": "Tower",
+						"type": "MeshInstance3D",
+						"mesh": "Cylinder",
+						"segments": 8,
+						"color": 15921906,
+						"shading": "Flat",
+						"position": [
+							0.0,
+							1.4,
+							0.0
+						],
+						"scale": [
+							0.9,
+							2.8,
+							0.9
+						],
+						"children": []
+					},
+					{
+						"id": 15,
+						"name": "Stripe",
+						"type": "MeshInstance3D",
+						"mesh": "Cylinder",
+						"segments": 8,
+						"color": 13777710,
+						"shading": "Flat",
+						"position": [
+							0.0,
+							1.7,
+							0.0
+						],
+						"scale": [
+							0.95,
+							0.6,
+							0.95
+						],
+						"children": []
+					},
+					{
+						"id": 16,
+						"name": "Lamp",
+						"type": "MeshInstance3D",
+						"mesh": "Sphere",
+						"segments": 6,
+						"color": 16773808,
+						"shading": "Unlit",
+						"position": [
+							0.0,
+							3.1,
+							0.0
+						],
+						"scale": [
+							0.6,
+							0.6,
+							0.6
+						],
+						"children": []
+					}
+				]
+			},
+			{
+				"id": 22,
+				"name": "Camera3D",
+				"type": "Camera3D",
+				"position": [
+					0.0,
+					3.2,
+					15.4
+				],
+				"fov": 58.0,
+				"near": 0.2,
+				"far": 120.0,
+				"current": true,
+				"script": "res://scripts/orbit.jet",
+				"children": []
+			},
+			{
+				"id": 23,
+				"name": "Halo",
+				"type": "Sprite2D",
+				"texture": "res://textures/glow.png",
+				"mirror_h": true,
+				"mirror_v": true,
+				"blend_mode": "Add",
+				"texture_filter": "Nearest",
+				"position": [
+					160.0,
+					120.0
+				],
+				"script": "res://scripts/halo.jet",
+				"children": []
+			},
+			{
+				"id": 24,
+				"name": "Title",
+				"type": "Label",
+				"text": "TROPICAL ISLAND",
+				"position": [
+					8.0,
+					6.0
+				],
+				"text_scale": 1,
+				"color": 16777215,
+				"children": []
+			}
+		]
+	}
+}

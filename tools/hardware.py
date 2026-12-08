@@ -12,7 +12,7 @@ DEFAULT_BOARD, DEFAULT_DISPLAY = "nano_esp32", "ili9341_240x320"
 ORIENTATIONS = ["landscape", "portrait", "landscape_flipped", "portrait_flipped"]
 DISPLAY_PINS = ["sck", "mosi", "cs", "dc", "reset", "backlight"]
 OPTIONAL_PINS = {"reset", "backlight"}
-CONTROLLERS = {"ILI9341": "Panel_ILI9341", "ST7789": "Panel_ST7789", "ST7796": "Panel_ST7796",
+CONTROLLERS = {"ILI9341": "Panel_ILI9341", "ST7789": "Panel_ST7789", "ST7796": "Panel_ST7796", "ILI9488": "Panel_ILI9488",
                "GC9A01": "Panel_GC9A01", "ST7735S": "Panel_ST7735S"}
 CUSTOM_DISPLAY = {"name": "Custom", "controller": "ILI9341", "panel": [240, 320], "memory": [240, 320],
                   "offset": [0, 0], "invert": False, "rgb_order": False, "spi_hz": 40000000, "spi_mode": 0}
@@ -108,6 +108,10 @@ def validate(hw, board, display, buttonPins=()):
 
     if display.get("controller") not in CONTROLLERS:
         raise RuntimeError(f"Unsupported display controller {display.get('controller')}")
+
+    #the 3-byte rows are sent by the ESP32 scanout only
+    if display["controller"] == "ILI9488" and platform(board) == "stm32":
+        raise RuntimeError("The ILI9488 works on ESP32 boards only for now")
 
     width, height = resolution(display, hw["orientation"])
 
@@ -209,6 +213,8 @@ namespace Board{{
 {pinsNote}    constexpr int clock = {p['sck']}, mosi = {p['mosi']}, dc = {p['dc']}, cs = {p['cs']}, reset = {p.get('reset', -1)}, backlight = {p.get('backlight', -1)};
     constexpr int spiMode = {display.get('spi_mode', 0)};
     constexpr int writeHz = {hw['spi_hz']};
+    // bytes per pixel on the wire: the ILI9488 takes RGB888 over SPI (18 bits used)
+    constexpr int pixelBytes = {3 if display['controller'] == 'ILI9488' else 2};
 {boardExtra}}}
 
 class LGFX : public lgfx::LGFX_Device{{

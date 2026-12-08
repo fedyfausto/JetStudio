@@ -21,6 +21,9 @@ class JetBridge : public godot::RefCounted{
         JetBridge();
         godot::String load_scene(const godot::Dictionary& document, const godot::Dictionary& scripts, const godot::Dictionary& assets);
         godot::Dictionary import_model(const godot::String& obj, const godot::String& mtl, const godot::Dictionary& options) const;
+        // a .glb or .gltf with the files it names ({uri: bytes}): nodes, parts, materials, embedded images and skeletons,
+        // for the editor to build the scene from
+        godot::Dictionary import_gltf(const godot::PackedByteArray& file, const godot::Dictionary& files, const godot::Dictionary& options) const;
         godot::Dictionary texture_info(const godot::Ref<godot::Image>& image, const godot::String& palette) const;
         void set_editor_camera(const godot::Vector3& position, const godot::Vector3& rotation, double fov);
         void use_editor_camera(bool enabled);
@@ -35,6 +38,7 @@ class JetBridge : public godot::RefCounted{
         void set_input(int mask);
         godot::Array take_log();
         int pick(int x, int y);
+        godot::Variant floor_drop(int id) const;
         godot::Rect2i drawn_rect(int id) const;
         godot::PackedVector2Array shape_outline(int id) const;
         godot::Dictionary memory_estimate(bool textures_in_place) const;
@@ -59,7 +63,7 @@ class JetBridge : public godot::RefCounted{
         // Converted textures by path, valid while the editor passes the same Image instance.
         struct CachedTexture{ uint64_t image = 0; int mode = -1; uint32_t paletteFps = 0; jetstudio::TextureAsset asset; };
         // Imported models by path, valid while the source text and options are unchanged.
-        struct CachedModel{ int64_t stamp[3] = {0, 0, 0}; std::vector<jetstudio::ObjPart> parts; };
+        struct CachedModel{ int64_t stamp[3] = {0, 0, 0}; std::vector<jetstudio::ObjPart> parts; std::vector<jetstudio::SkeletonAsset> skeletons; };
     private:
         std::unordered_map<std::string, CachedTexture> textureCache_;
         std::unordered_map<std::string, CachedModel> modelCache_;

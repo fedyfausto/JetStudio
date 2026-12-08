@@ -134,6 +134,35 @@ namespace jetstudio{
         }
     };
 
+    // A unit quaternion (x, y, z, w), as glTF stores rotations.
+    struct Quat{
+        float x = 0, y = 0, z = 0, w = 1;
+
+        Basis basis() const{
+            const float xx = x * x, yy = y * y, zz = z * z, xy = x * y, xz = x * z, yz = y * z, wx = w * x, wy = w * y, wz = w * z;
+            return {{{1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy)}, {2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx)},
+                     {2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy)}}};
+        }
+        // the shortest way round; nearly equal rotations blend linearly
+        static Quat slerp(Quat a, Quat b, float t){
+            float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+
+            if(d < 0){ b = {-b.x, -b.y, -b.z, -b.w}; d = -d; }
+
+            float wa = 1 - t, wb = t;
+
+            if(d < 0.9995f){
+                const float angle = std::acos(d), s = std::sin(angle);
+                wa = std::sin(wa * angle) / s;
+                wb = std::sin(wb * angle) / s;
+            }
+
+            Quat r{a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb};
+            const float l = std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w);
+            return l > 0 ? Quat{r.x / l, r.y / l, r.z / l, r.w / l} : Quat{};
+        }
+    };
+
     struct Transform{
         Basis basis;
         Vec3 origin;

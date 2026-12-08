@@ -5,6 +5,13 @@
 #include "generated_inputs.hpp"
 #include <driver/gpio.h>
 #include <sdkconfig.h>
+
+// One prepared row to the panel by DMA, as the panel takes it: LovyanGFX converts nothing (swap565 or R, G, B bytes).
+inline void send(LGFX* tft, const uint8_t* row, unsigned width){
+    if constexpr(Board::pixelBytes == 3) tft->writePixelsDMA(static_cast<const void*>(row), int32_t(width), false);
+    else tft->writePixelsDMA(reinterpret_cast<const uint16_t*>(row), int32_t(width), false);
+}
+
 //the queued DMA scanout drives the ESP32-S3's GDMA; the classic ESP32 sends row by row through LovyanGFX
 #if CONFIG_IDF_TARGET_ESP32S3
 #include "S3Scanout.hpp"
@@ -119,7 +126,9 @@ namespace{
         // given when the previous field has been sent
         SemaphoreHandle_t idle = nullptr;
         LGFX* display = nullptr;
-        uint16_t* rows[2] = {};
+        uint8_t* rows[2] = {};
+        // 3-byte panels: the row as 16-bit pixels before it becomes R, G, B
+        uint16_t* wide = nullptr;
 #if CONFIG_IDF_TARGET_ESP32S3
         S3Scanout scanout;
 #endif
@@ -143,11 +152,24 @@ namespace{
             }
         }
 
-        // Field row (half width, native byte order) -> panel row (doubled, swapped) + HUD.
-        void prepareRow(uint16_t* out, int y){
-            Renderer::expandSwapRGB565(out, field + size_t(y >> 1) * fieldWidth, size_t(fieldWidth));
+        // Field row (half width, native byte order) -> panel row (doubled, swapped) + HUD; R, G, B bytes for 3-byte panels.
+        void prepareRow(uint8_t* out, int y){
+            uint16_t* row = Board::pixelBytes == 3 ? wide : reinterpret_cast<uint16_t*>(out);
+            Renderer::expandSwapRGB565(row, field + size_t(y >> 1) * fieldWidth, size_t(fieldWidth));
 
-            if(y >= overlayTop && y < overlayBottom) jetstudio::composeOverlayRow(overlay, out, y, width, true);
+            if(y >= overlayTop && y < overlayBottom) jetstudio::composeOverlayRow(overlay, row, y, width, true);
+
+            if constexpr(Board::pixelBytes == 3){
+                //swapped RGB565 is RRRRRGGG GGGBBBBB in memory; the top bits repeat into the low ones
+                const uint8_t* in = reinterpret_cast<const uint8_t*>(row);
+
+                for(int x = 0; x < width; ++x, in += 2, out += 3){
+                    const uint8_t r = in[0] >> 3, g = uint8_t((in[0] & 7) << 3 | in[1] >> 5), b = in[1] & 31;
+                    out[0] = uint8_t(r << 3 | r >> 2);
+                    out[1] = uint8_t(g << 2 | g >> 4);
+                    out[2] = uint8_t(b << 3 | b >> 2);
+                }
+            }
         }
 
         void sendField(){
@@ -176,7 +198,7 @@ namespace{
             for(int y = parity; y < height; y += 2){
                 prepareRow(rows[current], y);
                 display->setAddrWindow(0, y, width, 1);
-                display->writePixelsDMA(rows[current], width, false);
+                send(display, rows[current], unsigned(width));
                 current ^= 1;
             }
 
@@ -205,16 +227,18 @@ namespace{
             fieldWidth = width / 2;
 
             for(auto& row : rows){
-                row = (uint16_t*)heap_caps_aligned_alloc(16, size_t(width) * sizeof(uint16_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+                row = (uint8_t*)heap_caps_aligned_alloc(16, size_t(width) * Board::pixelBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
 
                 if(!row) return false;
             }
 
+            if(Board::pixelBytes == 3 && !(wide = (uint16_t*)heap_caps_malloc(size_t(width) * sizeof(uint16_t), MALLOC_CAP_INTERNAL))) return false;
+
             //prime LGFX's screen-width DMA descriptor before the queued interrupt uses it.
-            std::memset(rows[0], 0, size_t(width) * sizeof(uint16_t));
+            std::memset(rows[0], 0, size_t(width) * Board::pixelBytes);
             display->startWrite();
             display->setAddrWindow(0, 0, width, 1);
-            display->writePixelsDMA(rows[0], width, false);
+            send(display, rows[0], unsigned(width));
             display->waitDMA();
             display->endWrite();
             idle = xSemaphoreCreateBinary();

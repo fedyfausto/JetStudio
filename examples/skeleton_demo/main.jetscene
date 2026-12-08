@@ -1,0 +1,939 @@
+{
+	"format": "jetscene",
+	"version": 2,
+	"root": {
+		"id": 1,
+		"name": "SkeletonDemo",
+		"type": "Node3D",
+		"children": [
+			{
+				"id": 7,
+				"name": "WorldEnvironment",
+				"type": "WorldEnvironment",
+				"background_mode": "Gradient",
+				"sky_top_color": 2977732,
+				"sky_horizon_color": 12574965,
+				"ground_horizon_color": 8364906,
+				"ground_bottom_color": 4156218,
+				"ambient_color": 8425632,
+				"children": []
+			},
+			{
+				"id": 8,
+				"name": "Sun",
+				"type": "DirectionalLight3D",
+				"rotation": [
+					-50.0,
+					35.0,
+					0.0
+				],
+				"light_energy": 1.1,
+				"light_color": 16774368,
+				"children": []
+			},
+			{
+				"id": 9,
+				"name": "Ground",
+				"type": "MeshInstance3D",
+				"mesh": "Plane",
+				"subdivide_width": 3,
+				"subdivide_depth": 3,
+				"scale": [
+					14.0,
+					1.0,
+					14.0
+				],
+				"color": 7314002,
+				"shading": "Flat",
+				"draw_order": "Background",
+				"children": []
+			},
+			{
+				"id": 10,
+				"name": "Props",
+				"type": "Node3D",
+				"children": [
+					{
+						"id": 2,
+						"name": "Crate",
+						"type": "MeshInstance3D",
+						"mesh": "Box",
+						"color": 10119999,
+						"position": [
+							4.4,
+							0.35,
+							-3.4
+						],
+						"scale": [
+							0.7,
+							0.7,
+							0.7
+						],
+						"rotation": [
+							0.0,
+							20.0,
+							0.0
+						],
+						"children": []
+					},
+					{
+						"id": 3,
+						"name": "Crate2",
+						"type": "MeshInstance3D",
+						"mesh": "Box",
+						"color": 9068344,
+						"position": [
+							5.1,
+							0.25,
+							-2.4
+						],
+						"scale": [
+							0.5,
+							0.5,
+							0.5
+						],
+						"rotation": [
+							0.0,
+							-15.0,
+							0.0
+						],
+						"children": []
+					},
+					{
+						"id": 4,
+						"name": "Barrel",
+						"type": "MeshInstance3D",
+						"mesh": "Cylinder",
+						"segments": 8,
+						"color": 5208730,
+						"position": [
+							-4.9,
+							0.45,
+							-2.4
+						],
+						"scale": [
+							0.6,
+							0.9,
+							0.6
+						],
+						"children": []
+					},
+					{
+						"id": 5,
+						"name": "Rock",
+						"type": "MeshInstance3D",
+						"mesh": "Sphere",
+						"segments": 6,
+						"color": 9146262,
+						"shading": "Flat",
+						"position": [
+							4.8,
+							0.2,
+							0.6
+						],
+						"scale": [
+							0.9,
+							0.5,
+							0.7
+						],
+						"children": []
+					},
+					{
+						"id": 6,
+						"name": "Rock2",
+						"type": "MeshInstance3D",
+						"mesh": "Sphere",
+						"segments": 6,
+						"color": 8093574,
+						"shading": "Flat",
+						"position": [
+							-4.6,
+							0.25,
+							-0.8
+						],
+						"scale": [
+							1.1,
+							0.6,
+							0.9
+						],
+						"children": []
+					}
+				]
+			},
+			{
+				"id": 16,
+				"name": "Windmill",
+				"type": "Node3D",
+				"position": [
+					-3.4,
+					0.0,
+					-4.2
+				],
+				"rotation": [
+					0.0,
+					25.0,
+					0.0
+				],
+				"children": [
+					{
+						"id": 11,
+						"name": "Tower",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/windmill.glb",
+						"mesh_part": "Tower",
+						"color": 15524552,
+						"children": [
+							{
+								"id": 12,
+								"name": "Roof",
+								"type": "MeshInstance3D",
+								"mesh": "File",
+								"mesh_file": "res://models/windmill.glb",
+								"mesh_part": "Roof",
+								"color": 12467250,
+								"children": [],
+								"position": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								]
+							}
+						],
+						"position": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"rotation": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"scale": [
+							1.0,
+							1.0,
+							1.0
+						]
+					},
+					{
+						"id": 13,
+						"name": "Hub",
+						"type": "MeshInstance3D",
+						"mesh": "File",
+						"mesh_file": "res://models/windmill.glb",
+						"mesh_part": "Hub",
+						"color": 3947586,
+						"children": [
+							{
+								"id": 14,
+								"name": "Blades",
+								"type": "MeshInstance3D",
+								"mesh": "File",
+								"mesh_file": "res://models/windmill.glb",
+								"mesh_part": "Blades",
+								"color": 7229495,
+								"children": [],
+								"position": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								]
+							}
+						],
+						"position": [
+							0.0,
+							2.45,
+							0.72
+						],
+						"rotation": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"scale": [
+							1.0,
+							1.0,
+							1.0
+						]
+					},
+					{
+						"id": 15,
+						"name": "AnimationPlayer",
+						"type": "AnimationPlayer",
+						"animations": [
+							{
+								"name": "Spin",
+								"length": 4.0,
+								"loop": "linear",
+								"tracks": [
+									{
+										"path": "Hub",
+										"property": "rotation_degrees",
+										"key": "rotation",
+										"type": "vector3",
+										"keys": [
+											{
+												"time": 0.0,
+												"value": [
+													0.0,
+													0.0,
+													-0.0
+												],
+												"transition": 1.0
+											},
+											{
+												"time": 1.0,
+												"value": [
+													0.0,
+													0.0,
+													-90.0
+												],
+												"transition": 1.0
+											},
+											{
+												"time": 2.0,
+												"value": [
+													0.0,
+													0.0,
+													-180.0
+												],
+												"transition": 1.0
+											},
+											{
+												"time": 3.0,
+												"value": [
+													0.0,
+													0.0,
+													-270.0
+												],
+												"transition": 1.0
+											},
+											{
+												"time": 4.0,
+												"value": [
+													0.0,
+													0.0,
+													-360.0
+												],
+												"transition": 1.0
+											}
+										],
+										"interpolation": "linear"
+									}
+								]
+							}
+						],
+						"autoplay": "Spin",
+						"children": []
+					}
+				]
+			},
+			{
+				"id": 17,
+				"name": "Robot",
+				"type": "Node3D",
+				"position": [
+					0.0,
+					0.0,
+					0.0
+				],
+				"rotation": [
+					0.0,
+					0.0,
+					0.0
+				],
+				"script": "res://scripts/robot.jet",
+				"children": [
+					{
+						"id": 18,
+						"name": "Paint",
+						"type": "Node3D",
+						"position": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"rotation": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"scale": [
+							1.0,
+							1.0,
+							1.0
+						],
+						"children": []
+					},
+					{
+						"id": 19,
+						"name": "Metal",
+						"type": "Node3D",
+						"position": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"rotation": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"scale": [
+							1.0,
+							1.0,
+							1.0
+						],
+						"children": []
+					},
+					{
+						"id": 20,
+						"name": "Visor",
+						"type": "Node3D",
+						"position": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"rotation": [
+							0.0,
+							0.0,
+							0.0
+						],
+						"scale": [
+							1.0,
+							1.0,
+							1.0
+						],
+						"children": []
+					},
+					{
+						"id": 49,
+						"name": "Skeleton3D",
+						"type": "Skeleton3D",
+						"skeleton": "res://models/robot.glb#skin0",
+						"children": [
+							{
+								"id": 21,
+								"name": "Hips",
+								"type": "BoneAttachment3D",
+								"bone_name": "Hips",
+								"position": [
+									0.0,
+									0.95,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 22,
+										"name": "Paint_Hips",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_Hips",
+										"color": 15764004,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 23,
+								"name": "Spine",
+								"type": "BoneAttachment3D",
+								"bone_name": "Spine",
+								"position": [
+									0.0,
+									1.05,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 24,
+										"name": "Paint_Spine",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_Spine",
+										"color": 15764004,
+										"children": []
+									},
+									{
+										"id": 39,
+										"name": "Metal_Spine",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_Spine",
+										"color": 5923952,
+										"children": []
+									},
+									{
+										"id": 47,
+										"name": "Visor_Spine",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Visor_Spine",
+										"color": 5959935,
+										"shading": "Unlit",
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 25,
+								"name": "Head",
+								"type": "BoneAttachment3D",
+								"bone_name": "Head",
+								"position": [
+									0.0,
+									1.55,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 26,
+										"name": "Paint_Head",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_Head",
+										"color": 15764004,
+										"children": []
+									},
+									{
+										"id": 40,
+										"name": "Metal_Head",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_Head",
+										"color": 5923952,
+										"children": []
+									},
+									{
+										"id": 48,
+										"name": "Visor_Head",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Visor_Head",
+										"color": 5959935,
+										"shading": "Unlit",
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 27,
+								"name": "ArmL",
+								"type": "BoneAttachment3D",
+								"bone_name": "ArmL",
+								"position": [
+									0.32,
+									1.45,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 28,
+										"name": "Paint_ArmL",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_ArmL",
+										"color": 15764004,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 29,
+								"name": "ArmR",
+								"type": "BoneAttachment3D",
+								"bone_name": "ArmR",
+								"position": [
+									-0.32,
+									1.45,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 30,
+										"name": "Paint_ArmR",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_ArmR",
+										"color": 15764004,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 31,
+								"name": "LegL",
+								"type": "BoneAttachment3D",
+								"bone_name": "LegL",
+								"position": [
+									0.13,
+									0.9,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 32,
+										"name": "Paint_LegL",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_LegL",
+										"color": 15764004,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 33,
+								"name": "ShinL",
+								"type": "BoneAttachment3D",
+								"bone_name": "ShinL",
+								"position": [
+									0.13,
+									0.5,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 34,
+										"name": "Paint_ShinL",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_ShinL",
+										"color": 15764004,
+										"children": []
+									},
+									{
+										"id": 45,
+										"name": "Metal_ShinL",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_ShinL",
+										"color": 5923952,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 35,
+								"name": "LegR",
+								"type": "BoneAttachment3D",
+								"bone_name": "LegR",
+								"position": [
+									-0.13,
+									0.9,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 36,
+										"name": "Paint_LegR",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_LegR",
+										"color": 15764004,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 37,
+								"name": "ShinR",
+								"type": "BoneAttachment3D",
+								"bone_name": "ShinR",
+								"position": [
+									-0.13,
+									0.5,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 38,
+										"name": "Paint_ShinR",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Paint_ShinR",
+										"color": 15764004,
+										"children": []
+									},
+									{
+										"id": 46,
+										"name": "Metal_ShinR",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_ShinR",
+										"color": 5923952,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 41,
+								"name": "ForearmL",
+								"type": "BoneAttachment3D",
+								"bone_name": "ForearmL",
+								"position": [
+									0.32,
+									1.15,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 42,
+										"name": "Metal_ForearmL",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_ForearmL",
+										"color": 5923952,
+										"children": []
+									}
+								]
+							},
+							{
+								"id": 43,
+								"name": "ForearmR",
+								"type": "BoneAttachment3D",
+								"bone_name": "ForearmR",
+								"position": [
+									-0.32,
+									1.15,
+									0.0
+								],
+								"rotation": [
+									0.0,
+									0.0,
+									0.0
+								],
+								"scale": [
+									1.0,
+									1.0,
+									1.0
+								],
+								"children": [
+									{
+										"id": 44,
+										"name": "Metal_ForearmR",
+										"type": "MeshInstance3D",
+										"mesh": "File",
+										"mesh_file": "res://models/robot.glb",
+										"mesh_part": "Metal_ForearmR",
+										"color": 5923952,
+										"children": []
+									}
+								]
+							}
+						]
+					},
+					{
+						"id": 50,
+						"name": "AnimationPlayer",
+						"type": "AnimationPlayer",
+						"library": "res://models/robot.glb#skin0",
+						"autoplay": "Idle",
+						"playback_default_blend_time": 0.25,
+						"library_loops": {
+							"Wave": "none"
+						},
+						"children": []
+					}
+				]
+			},
+			{
+				"id": 51,
+				"name": "Camera3D",
+				"type": "Camera3D",
+				"position": [
+					0.0,
+					1.7,
+					4.4
+				],
+				"rotation": [
+					-12.0,
+					0.0,
+					0.0
+				],
+				"fov": 60.0,
+				"near": 0.1,
+				"far": 60.0,
+				"current": true,
+				"children": []
+			},
+			{
+				"id": 52,
+				"name": "Title",
+				"type": "Label",
+				"text": "SKELETON DEMO",
+				"position": [
+					8.0,
+					6.0
+				],
+				"text_scale": 1,
+				"color": 16777215,
+				"children": []
+			},
+			{
+				"id": 53,
+				"name": "State",
+				"type": "Label",
+				"text": "Idle",
+				"position": [
+					8.0,
+					24.0
+				],
+				"text_scale": 1,
+				"color": 16769162,
+				"children": []
+			},
+			{
+				"id": 54,
+				"name": "Hint",
+				"type": "Label",
+				"text": "UP walk  SHIFT run  SPACE wave",
+				"position": [
+					8.0,
+					218.0
+				],
+				"text_scale": 1,
+				"color": 15265525,
+				"children": []
+			}
+		]
+	}
+}

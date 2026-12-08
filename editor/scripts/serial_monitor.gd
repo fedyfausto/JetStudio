@@ -44,8 +44,10 @@ var _backtracePc := RegEx.create_from_string("0x([0-9a-fA-F]{8}):0x[0-9a-fA-F]{8
 
 func _ready():
 	add_theme_constant_override("separation", 4)
-	var bar := HBoxContainer.new()
-	bar.add_theme_constant_override("separation", 6)
+	#wraps onto a second line in a narrow window
+	var bar := HFlowContainer.new()
+	bar.add_theme_constant_override("h_separation", 6)
+	bar.add_theme_constant_override("v_separation", 4)
 	add_child(bar)
 	_portSelect = OptionButton.new()
 	_portSelect.custom_minimum_size.x = 180

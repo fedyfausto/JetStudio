@@ -20,7 +20,7 @@ const SerialMonitor := preload("res://scripts/serial_monitor.gd")
 const ProjectSettingsDialog := preload("res://scripts/project_settings_dialog.gd")
 const Hardware := preload("res://scripts/hardware.gd")
 const Actions := preload("res://scripts/input_map.gd")
-const VERSION := "0.7.1"
+const VERSION := "0.8.0-beta"
 const SETTINGS := "user://editor.cfg"
 
 enum Screen { VIEW_3D, SCRIPT, GAME, VIEW_2D }
@@ -98,6 +98,15 @@ var buildButton: Button
 var flashButton: Button
 var mainSplit: HSplitContainer
 var centerSplit: VSplitContainer
+# narrow windows: a compact header (texts hidden, menus in one button), and a window that can not cut the panels
+var _outer: MarginContainer
+var _header: HBoxContainer
+var _brand: Label
+var _menus := []
+var _menuAll: MenuButton
+var _headerTexts := []
+var _compact := false
+var _fitQueued := false
 # Dialogs
 var createDialog: CreateNodeDialog
 var attachDialog: AttachScriptDialog
@@ -124,8 +133,8 @@ func _ready():
 	settings.load(SETTINGS)
 	_applyScale(float(settings.get_value("editor", "scale", 0.0)))
 	theme = Style.build()
-	get_window().min_size = Vector2i(1100, 700)
 	_buildUi()
+	get_viewport().size_changed.connect(fitLayout)
 	_buildDialogs()
 
 	for arg in OS.get_cmdline_user_args():
@@ -191,6 +200,7 @@ func _applyScale(value: float):
 		elif scale <= 1.0 and dpi >= 144: scale = 1.5
 
 	get_window().content_scale_factor = clampf(scale, 0.75, 3.0)
+	fitLayout()
 
 
 # The folder with tools/, firmware/ and examples/: the repo, or a release whose bin/ holds the executable with the editor inside.
@@ -266,6 +276,7 @@ func _buildUi():
 	for side in ["left", "right", "top", "bottom"]: margin.add_theme_constant_override("margin_" + side, 10)
 
 	add_child(margin)
+	_outer = margin
 	var layout := VBoxContainer.new()
 	layout.add_theme_constant_override("separation", 8)
 	margin.add_child(layout)
@@ -273,6 +284,7 @@ func _buildUi():
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 6)
 	layout.add_child(bar)
+	_header = bar
 	var logo := TextureRect.new()
 	logo.texture = loadImageTexture("res://assets/emblem.png")
 	logo.custom_minimum_size = Vector2(26, 26)
@@ -280,10 +292,10 @@ func _buildUi():
 	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	logo.tooltip_text = "Jet Studio " + VERSION
 	bar.add_child(logo)
-	var brand := Label.new()
-	brand.text = "JET STUDIO"
-	brand.theme_type_variation = "BrandLabel"
-	bar.add_child(brand)
+	_brand = Label.new()
+	_brand.text = "JET STUDIO"
+	_brand.theme_type_variation = "BrandLabel"
+	bar.add_child(_brand)
 	projectLabel = Label.new()
 	projectLabel.add_theme_color_override("font_color", Style.MUTED)
 	projectLabel.add_theme_font_size_override("font_size", 13)
@@ -297,6 +309,12 @@ func _buildUi():
 	var gap := Control.new()
 	gap.custom_minimum_size.x = 10
 	bar.add_child(gap)
+	_menuAll = MenuButton.new()
+	_menuAll.icon = Icons.get_icon("TripleBar")
+	_menuAll.tooltip_text = "Main menu"
+	_menuAll.focus_mode = Control.FOCUS_NONE
+	_menuAll.visible = false
+	bar.add_child(_menuAll)
 	_menu(bar, "Scene", [
 		["New Scene  (Ctrl+N)", "New", _newScene],
 		["Open Scene...  (Ctrl+O)", "Load", func(): _quickOpen("scene")],
@@ -366,6 +384,7 @@ func _buildUi():
 		button.pressed.connect(func(): _setScreen(id))
 		segmentRow.add_child(button)
 		screenButtons[id] = button
+		_headerTexts.append(button)
 
 	var rightSpacer := Control.new()
 	rightSpacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -378,6 +397,7 @@ func _buildUi():
 	playButton.focus_mode = Control.FOCUS_NONE
 	playButton.pressed.connect(func(): _play(false))
 	bar.add_child(playButton)
+	_headerTexts.append(playButton)
 	pauseButton = _flat("Pause", "Pause / Resume (F7)", _togglePause)
 	bar.add_child(pauseButton)
 	stepButton = _flat("NextFrame", "Next Frame (while paused)", _step)
@@ -406,6 +426,7 @@ func _buildUi():
 	buildButton.focus_mode = Control.FOCUS_NONE
 	buildButton.pressed.connect(func(): _startTask("build"))
 	bar.add_child(buildButton)
+	_headerTexts.append(buildButton)
 	flashButton = Button.new()
 	flashButton.text = "Flash"
 	flashButton.icon = Icons.get_icon("ArrowDown")
@@ -413,6 +434,7 @@ func _buildUi():
 	flashButton.focus_mode = Control.FOCUS_NONE
 	flashButton.pressed.connect(func(): _startTask("flash"))
 	bar.add_child(flashButton)
+	_headerTexts.append(flashButton)
 	#docks and main screen
 	mainSplit = HSplitContainer.new()
 	mainSplit.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -542,7 +564,10 @@ func _buildUi():
 		debugger.visible = i == 1
 		serial_monitor.visible = i == 2
 		animation_panel.visible = i == 3
-		if i == 3 and bottomCard.size.y < 300: centerSplit.split_offset -= int(300 - bottomCard.size.y)
+		fitLayout()
+		#the Animation panel wants 300 points, but leaves the view at least half the column
+		var room := minf(300.0, centerSplit.size.y * 0.5)
+		if i == 3 and bottomCard.size.y < room: centerSplit.split_offset -= int(room - bottomCard.size.y)
 		#key icons only show with the Animation tab
 		_refreshInspector()
 		if i == 2 and not serial_monitor.isConnectedToBoard(): serial_monitor.refreshPorts())
@@ -584,6 +609,7 @@ func _buildUi():
 	rightTabs.tab_changed.connect(func(i):
 		inspector.visible = i == 0
 		signals_dock.visible = i == 1
+		fitLayout()
 		_refreshInspector())
 	rightBox.add_child(rightTabs)
 
@@ -652,6 +678,7 @@ func _buildUi():
 			if not player.is_empty(): mutate.call(player))
 	animation_panel.sceneRoot = func(): return _rootNode() if current >= 0 else {}
 	animation_panel.animatable = _animatableProperties
+	animation_panel.importedClips = _libraryClips
 	animation_panel.preview_requested.connect(func(id, name, at):
 		if bridge != null and not playing:
 			bridge.preview_animation(id, name, at)
@@ -682,6 +709,7 @@ func _buildUi():
 	viewport.model_dropped.connect(func(path, at): if current >= 0: _instantiateModel(int(_rootNode().id), path, at))
 	viewport.control_moved.connect(_controlMoved)
 	viewport.canvas_edited.connect(_canvasEdited)
+	viewport.status_message.connect(_status)
 	viewport.textureSize = _textureSize
 	viewport.meshBounds = _meshBounds
 	viewport.controlRect = func(node): return Document.controlRect(_rootNode(), node, _textureSize(str(node.get("texture", ""))))
@@ -737,7 +765,16 @@ func _menu(bar: HBoxContainer, title: String, items: Array):
 	menu.text = title
 	menu.switch_on_hover = true
 	menu.focus_mode = Control.FOCUS_NONE
-	var popup := menu.get_popup()
+	_fillMenu(menu.get_popup(), items)
+	bar.add_child(menu)
+	_menus.append(menu)
+	#the same menu inside the compact header's single button
+	var sub := PopupMenu.new()
+	_fillMenu(sub, items)
+	_menuAll.get_popup().add_submenu_node_item(title, sub)
+
+
+func _fillMenu(popup: PopupMenu, items: Array):
 	var actions := {}
 
 	for item in items:
@@ -752,7 +789,61 @@ func _menu(bar: HBoxContainer, title: String, items: Array):
 		actions[id] = item[2]
 
 	popup.id_pressed.connect(func(id): actions[id].call())
-	bar.add_child(menu)
+
+
+# Godot's editor in a narrow window: the header keeps its icons (texts in the tooltips) and gathers the menus in one button.
+func _compactHeader(on: bool):
+	if on == _compact: return
+
+	_compact = on
+	_brand.visible = not on
+	_menuAll.visible = on
+
+	for menu in _menus: menu.visible = not on
+
+	for button in _headerTexts:
+		if on:
+			button.set_meta("text", button.text)
+			button.text = ""
+		else:
+			button.text = str(button.get_meta("text", button.text))
+
+	targetSelect.clip_text = on
+	targetSelect.fit_to_longest_item = not on
+	targetSelect.custom_minimum_size.x = 120 if on else 0
+
+
+# The smallest window that shows the panels whole, with the compact header, in screen pixels; never below 960×600
+# interface points (Godot's editor stops about there), so the views stay usable.
+func _leastWindow() -> Vector2i:
+	var was := _compact
+	_compactHeader(true)
+	var least := _outer.get_combined_minimum_size().max(Vector2(960, 600)) * get_window().content_scale_factor
+	_compactHeader(was)
+	var screen := DisplayServer.screen_get_usable_rect(get_window().current_screen).size
+
+	if screen.x > 0 and screen.y > 0: least = least.min(Vector2(screen))
+
+	return Vector2i(ceili(least.x), ceili(least.y))
+
+
+# The window can not get smaller than its panels need, or Godot would cut them; the header turns compact when the full
+# one does not fit. Called when the window, the interface scale or the panels on show change.
+func fitLayout():
+	if _fitQueued or _outer == null: return
+
+	#the headless tests' window is not a real one: a fixed size, as they expect
+	if DisplayServer.get_name() == "headless":
+		get_window().min_size = Vector2i(1100, 700)
+		return
+
+	_fitQueued = true
+	await get_tree().process_frame
+	_fitQueued = false
+	get_window().min_size = _leastWindow()
+	_compactHeader(false)
+	var full := _header.get_combined_minimum_size().x + _outer.get_theme_constant("margin_left") * 2
+	_compactHeader(get_viewport().get_visible_rect().size.x < full)
 
 
 func _buildDialogs():
@@ -1094,6 +1185,7 @@ func _applyHardware():
 	var short := str(board.get("short", "Device"))
 	targetSelect.set_item_text(1, short + " · Debug")
 	targetSelect.set_item_text(2, short + " · Release")
+	fitLayout()
 	var display := Hardware.displayOf(hw)
 	targetSelect.tooltip_text = "Build and Flash target.\n%s + %s, %d×%d (Project > Project Settings > Hardware).\n" % [board.get("name", "?"), display.get("name", "?"), size.x, size.y] \
 		+ "Debug: serial log, script print(), errors with file and line, FPS and memory (Serial panel).\n" \
@@ -1596,6 +1688,8 @@ func _importSettings(path: String) -> Dictionary:
 				if value == null: continue
 
 				if settings[key] is float and (value is float or value is int): settings[key] = float(value)
+				#JSON numbers come back as floats
+				elif settings[key] is int and (value is float or value is int) and float(value) == floorf(float(value)): settings[key] = int(value)
 				elif typeof(value) == typeof(settings[key]): settings[key] = value
 
 	_importCache[path] = {"mtime": mtime, "settings": settings}
@@ -1871,6 +1965,14 @@ func _modelData(path: String) -> Dictionary:
 	var obj_stamp := "%d:%s" % [FileAccess.get_modified_time(file), JSON.stringify(settings)]
 	var cached: Dictionary = _modelCache.get(path, {})
 
+	if path.get_extension().to_lower() in ["glb", "gltf"]:
+		if cached.get("obj_stamp", "") != obj_stamp:
+			var bytes := FileAccess.get_file_as_bytes(file)
+			cached = {"obj_stamp": obj_stamp, "mtl_stamp": 0, "mtl_file": "", "gltf": bytes, "files": _gltfFiles(bytes, file.get_base_dir()), "options": settings}
+			_modelCache[path] = cached
+
+		return {"gltf": cached.gltf, "files": cached.files, "options": cached.options, "stamp": cached.obj_stamp}
+
 	if cached.get("obj_stamp", "") != obj_stamp:
 		var text := FileAccess.get_file_as_string(file)
 		var mtl_file := ""
@@ -1895,7 +1997,34 @@ func _modelData(path: String) -> Dictionary:
 	return {"obj": cached.obj, "mtl": cached.mtl, "options": cached.options}
 
 
-# {error, parts, materials} from the bridge, cached per file version.
+# The files a glTF names outside itself (.bin buffers, images), read here for the bridge: {uri: bytes}.
+func _gltfFiles(bytes: PackedByteArray, folder: String) -> Dictionary:
+	var text := ""
+
+	if bytes.size() >= 20 and bytes.slice(0, 4).get_string_from_ascii() == "glTF":
+		text = bytes.slice(20, 20 + bytes.decode_u32(12)).get_string_from_utf8()
+	else:
+		text = bytes.get_string_from_utf8()
+
+	var doc = JSON.parse_string(text)
+	var files := {}
+
+	if not doc is Dictionary: return files
+
+	for list in [doc.get("buffers", []), doc.get("images", [])]:
+		for item in list:
+			var uri := str(item.get("uri", "")) if item is Dictionary else ""
+
+			if uri.is_empty() or uri.begins_with("data:") or files.has(uri): continue
+
+			var target := folder.path_join(uri.uri_decode())
+
+			if FileAccess.file_exists(target): files[uri] = FileAccess.get_file_as_bytes(target)
+
+	return files
+
+
+# {error, parts, materials} from the bridge, cached per file version (glTF: also nodes, images and skeletons).
 func _modelInfo(path: String) -> Dictionary:
 	var data := _modelData(path)
 
@@ -1905,10 +2034,37 @@ func _modelInfo(path: String) -> Dictionary:
 	var stamp := "%s|%d" % [cached.obj_stamp, cached.mtl_stamp]
 
 	if cached.get("info_stamp", "") != stamp:
-		cached.info = bridge.import_model(data.obj, data.mtl, data.options)
+		cached.info = bridge.import_gltf(data.gltf, data.files, data.options) if data.has("gltf") else bridge.import_model(data.obj, data.mtl, data.options)
 		cached.info_stamp = stamp
 
 	return cached.info
+
+
+# The clips an AnimationPlayer's library brings from its glTF model: {name, length, source, tracks [{bone, kind, times}]}.
+func _libraryClips(player: Dictionary) -> Array:
+	var library := str(player.get("library", ""))
+	var at := library.rfind("#skin")
+
+	if at <= 0: return []
+
+	var skeletons: Array = _modelInfo(library.substr(0, at)).get("skeletons", [])
+	var skin := library.substr(at + 5).to_int()
+
+	if skin < 0 or skin >= skeletons.size(): return []
+
+	var bones: Array = skeletons[skin].bones
+	var out := []
+
+	for clip in skeletons[skin].clips:
+		var tracks := []
+
+		for channel in clip.channels:
+			var bone := int(channel.target)
+			tracks.append({"bone": str(bones[bone].name) if bone < bones.size() else "?", "kind": int(channel.kind), "times": channel.times})
+
+		out.append({"name": str(clip.name), "length": float(clip.length), "source": library.substr(0, at).get_file(), "tracks": tracks})
+
+	return out
 
 
 func _meshBounds(node: Dictionary) -> Array:
@@ -2140,6 +2296,7 @@ func _setScreen(value: int):
 	if value == Screen.GAME: gameView.grab_focus()
 
 	needsRender = true
+	fitLayout()
 
 
 func _updateControls():
@@ -2589,6 +2746,244 @@ func _fileDropped(id: int, path: String):
 
 
 # A Node3D with one MeshInstance3D per OBJ part and the MTL materials, like Godot's imported scenes.
+# A glTF dropped into the scene, as Godot imports it: the model's nodes; a Skeleton3D per skin, with a BoneAttachment3D
+# for each bone that carries parts (rigid skinning); an AnimationPlayer with the model's animations.
+func _instantiateGltf(parent: Dictionary, path: String, at: Variant, info: Dictionary):
+	var textures := _extractGltfImages(path, info)
+	var ids := [Document.nextId(_rootNode())]
+	var newId := func() -> int:
+		ids[0] += 1
+		return ids[0] - 1
+	var group := Document.newNode("Node3D", newId.call(), Document.uniqueName(parent, Document.sanitizeName(path.get_file().get_basename())))
+
+	if at is Vector3: group.position = [at.x, at.y, at.z]
+
+	var made := []
+	var hanging := {}
+
+	for n in info.nodes:
+		var parts: Array = n.parts
+		var node: Dictionary
+
+		if parts.size() == 1: node = _gltfPart(newId.call(), path, info, int(parts[0]), textures)
+		else: node = Document.newNode("Node3D", newId.call())
+
+		node.position = [n.position.x, n.position.y, n.position.z]
+		node.rotation = [n.rotation.x, n.rotation.y, n.rotation.z]
+		node.scale = [n.scale.x, n.scale.y, n.scale.z]
+
+		if parts.size() > 1:
+			for p in parts: Document.children(node).append(_gltfPart(newId.call(), path, info, int(p), textures))
+
+		var owner: Dictionary = made[int(n.parent)] if int(n.parent) >= 0 else group
+
+		if int(n.skin) >= 0:
+			var key := Vector2i(int(n.skin), int(n.bone))
+			hanging[key] = hanging.get(key, []) + [node]
+			owner = {}
+
+		node.name = Document.uniqueName(owner, Document.sanitizeName(str(n.name))) if not owner.is_empty() else Document.sanitizeName(str(n.name))
+
+		if not owner.is_empty(): Document.children(owner).append(node)
+
+		made.append(node)
+
+	for s in info.skeletons.size():
+		var skin: Dictionary = info.skeletons[s]
+		var owner: Dictionary = made[int(skin.parent)] if int(skin.parent) >= 0 else group
+		var skeleton := Document.newNode("Skeleton3D", newId.call(), Document.uniqueName(owner, "Skeleton3D"))
+		skeleton.skeleton = "%s#skin%d" % [path, s]
+		Document.children(owner).append(skeleton)
+		#the rest pose of each bone, relative to the skeleton
+		var globals := {}
+		var restOf := func(b: int, up: Callable) -> Transform3D:
+			if not globals.has(b):
+				var bone: Dictionary = skin.bones[b]
+				var local := Transform3D(Basis(bone.rotation) * Basis.from_scale(bone.scale), bone.position)
+				globals[b] = up.call(int(bone.parent), up) * local if int(bone.parent) >= 0 else local
+			return globals[b]
+		var attachments := {}
+
+		for p in info.parts.size():
+			var part: Dictionary = info.parts[p]
+
+			if int(part.skin) != s: continue
+
+			var bone := int(part.bone)
+
+			if not attachments.has(bone):
+				var rest: Transform3D = restOf.call(bone, restOf)
+				var attachment := Document.newNode("BoneAttachment3D", newId.call(), Document.uniqueName(skeleton, Document.sanitizeName(str(skin.bones[bone].name))))
+				attachment.bone_name = str(skin.bones[bone].name)
+				var e := rest.basis.orthonormalized().get_euler()
+				var sc := rest.basis.get_scale()
+				attachment.position = [rest.origin.x, rest.origin.y, rest.origin.z]
+				attachment.rotation = [rad_to_deg(e.x), rad_to_deg(e.y), rad_to_deg(e.z)]
+				attachment.scale = [sc.x, sc.y, sc.z]
+				Document.children(skeleton).append(attachment)
+				attachments[bone] = attachment
+
+			var mesh := _gltfPart(newId.call(), path, info, p, textures)
+			mesh.name = Document.uniqueName(attachments[bone], Document.sanitizeName(str(part.name)))
+			Document.children(attachments[bone]).append(mesh)
+
+		for key in hanging:
+			if key.x != s or not attachments.has(key.y): continue
+
+			for node in hanging[key]: Document.children(attachments[key.y]).append(node)
+
+		if not skin.clips.is_empty():
+			var player := Document.newNode("AnimationPlayer", newId.call(), Document.uniqueName(group, "AnimationPlayer"))
+			player.library = skeleton.skeleton
+			Document.children(group).append(player)
+
+	#animations of plain nodes become the player's own, editable in the Animation panel
+	if not info.get("node_clips", []).is_empty():
+		var player := {}
+
+		for child in Document.children(group):
+			if str(child.type) == "AnimationPlayer": player = child
+
+		if player.is_empty():
+			player = Document.newNode("AnimationPlayer", newId.call(), Document.uniqueName(group, "AnimationPlayer"))
+			Document.children(group).append(player)
+
+		player.animations = []
+
+		for clip in info.node_clips: player.animations.append(_gltfNodeAnimation(clip, info, made))
+
+	#lambdas copy locals: count in an array
+	var counted := [0]
+	Document.walk(group, func(_n, _p, _d): counted[0] += 1)
+	var total: int = counted[0]
+
+	if Document.count(_rootNode()) + total > 256:
+		_fail("The model makes %d nodes: the scene would exceed 256." % total)
+		return
+
+	_change("", true, func():
+		Document.children(Document.find(_rootNode(), int(parent.id))).append(group)
+		_tab().selected = int(group.id)
+	, true)
+	var clips := []
+
+	for skin in info.skeletons:
+		for clip in skin.clips: clips.append(str(clip.name))
+
+	for clip in info.get("node_clips", []): clips.append(str(clip.name))
+
+	_status("Model %s: %d nodes%s." % [path.get_file(), total, ", animations " + ", ".join(clips) if not clips.is_empty() else ""])
+	var triangles := 0
+
+	for part in info.parts: triangles += int(part.triangles)
+
+	if triangles > BOARD_TRIANGLES:
+		_log("%s has %d triangles: on the board each one costs frame time. If the game slows down, lower Keep Triangles in its import options (Import tab)." % [
+			path.get_file(), triangles], Style.WARNING)
+
+
+# A glTF animation of plain nodes as an AnimationPlayer animation: position, rotation (degrees, unwrapped so a full turn
+# keeps turning) and scale tracks, the paths from the model's root node.
+func _gltfNodeAnimation(clip: Dictionary, info: Dictionary, made: Array) -> Dictionary:
+	var tracks := []
+	var kinds := [{"key": "position", "property": "position"}, {"key": "rotation", "property": "rotation_degrees"},
+		{"key": "scale", "property": "scale"}]
+
+	for channel in clip.channels:
+		var index := int(channel.target)
+
+		if index < 0 or index >= made.size() or int(info.nodes[index].skin) >= 0: continue
+
+		var names := []
+		var at := index
+
+		while at >= 0:
+			names.push_front(str(made[at].name))
+			at = int(info.nodes[at].parent)
+
+		var kind: Dictionary = kinds[int(channel.kind)]
+		var track := {"path": "/".join(names), "property": kind.property, "key": kind.key, "type": "vector3", "keys": [],
+			"interpolation": "nearest" if bool(channel.step) else "linear"}
+		var values: PackedFloat32Array = channel.values
+		var previous := Vector3.ZERO
+
+		for k in channel.times.size():
+			var value: Vector3
+
+			if int(channel.kind) == 1:
+				var q := Quaternion(values[k * 4], values[k * 4 + 1], values[k * 4 + 2], values[k * 4 + 3]).normalized()
+				var e := Basis(q).get_euler()
+				value = Vector3(rad_to_deg(e.x), rad_to_deg(e.y), rad_to_deg(e.z))
+
+				if k > 0:
+					for c in 3: value[c] = previous[c] + wrapf(value[c] - previous[c], -180.0, 180.0)
+
+				previous = value
+			else:
+				value = Vector3(values[k * 3], values[k * 3 + 1], values[k * 3 + 2])
+
+			track.keys.append({"time": float(channel.times[k]), "value": [value.x, value.y, value.z], "transition": 1.0})
+
+		tracks.append(track)
+
+	return {"name": str(clip.name), "length": maxf(float(clip.length), 0.01), "loop": "linear", "tracks": tracks}
+
+
+# A MeshInstance3D drawing one part of a glTF model, with its material's colour, texture and transparency.
+func _gltfPart(id: int, path: String, info: Dictionary, index: int, textures: Array) -> Dictionary:
+	var part: Dictionary = info.parts[index]
+	var mesh := Document.newNode("MeshInstance3D", id, Document.sanitizeName(str(part.name)))
+	mesh.mesh = "File"
+	mesh.mesh_file = path
+	mesh.mesh_part = str(part.name)
+
+	if int(part.material) >= 0 and int(part.material) < info.materials.size():
+		var material: Dictionary = info.materials[int(part.material)]
+		mesh.color = int(material.color)
+
+		if float(material.alpha) < 1.0: mesh.alpha = float(material.alpha)
+
+		if bool(material.unlit): mesh.shading = "Unlit"
+
+		if int(material.image) >= 0 and int(material.image) < textures.size() and not str(textures[int(material.image)]).is_empty():
+			mesh.albedo_texture = textures[int(material.image)]
+
+	return mesh
+
+
+# A glTF's images as PNG files next to it (Godot extracts them too), so they get the usual texture import options.
+# Index -> res:// path, empty when the image could not be used.
+func _extractGltfImages(path: String, info: Dictionary) -> Array:
+	var out := []
+	var folder := path.get_base_dir()
+	var wrote := false
+
+	for image in info.images:
+		var target := ""
+
+		if not str(image.uri).is_empty():
+			var candidate := folder.path_join(str(image.uri).uri_decode())
+
+			if candidate.get_extension().to_lower() in Document.IMAGE_EXTENSIONS and project.exists(candidate): target = candidate
+			else: _log("Texture \"%s\" of %s not found or not a PNG: assign it in the Inspector." % [image.uri, path.get_file()], Style.WARNING)
+		elif str(image.mime) == "image/png":
+			target = folder.path_join("%s_%s.png" % [path.get_file().get_basename(), Document.sanitizeName(str(image.name))])
+
+			if not project.exists(target):
+				var decoded := Image.new()
+
+				if decoded.load_png_from_buffer(image.bytes) == OK and decoded.save_png(project.toAbs(target)) == OK: wrote = true
+				else: target = ""
+		else:
+			_log("%s embeds a %s image: only PNG images are extracted, assign a PNG in the Inspector." % [path.get_file(), image.mime], Style.WARNING)
+
+		out.append(target)
+
+	if wrote: filesystem.refresh()
+
+	return out
+
+
 func _instantiateModel(parentId: int, path: String, at: Variant = null):
 	if playing or current < 0: return
 
@@ -2606,6 +3001,10 @@ func _instantiateModel(parentId: int, path: String, at: Variant = null):
 	var parent := Document.find(root, parentId)
 
 	if parent.is_empty() or Document.isControl(str(parent.type)): parent = root
+
+	if info.has("skeletons"):
+		_instantiateGltf(parent, path, at, info)
+		return
 
 	if Document.count(root) + info.parts.size() + 1 > 256:
 		_fail("The model has %d parts: the scene would exceed 256 nodes." % info.parts.size())
@@ -2661,7 +3060,7 @@ func _instantiateModel(parentId: int, path: String, at: Variant = null):
 	for part in info.parts: triangles += int(part.triangles)
 
 	if triangles > BOARD_TRIANGLES:
-		_log("%s has %d triangles: on the board each one costs frame time, so simplify it in the 3D modelling program if the game slows down." % [
+		_log("%s has %d triangles: on the board each one costs frame time. If the game slows down, lower Keep Triangles in its import options (Import tab)." % [
 			path.get_file(), triangles], Style.WARNING)
 
 	var textures := []
@@ -3418,6 +3817,11 @@ func _captureAndQuit(path: String):
 		elif arg == "--dialog=hardware": projectSettings.open(project, 1)
 		elif arg == "--dialog=input": projectSettings.open(project, 2)
 		elif arg == "--dialog=autoload": projectSettings.open(project, 3)
+		#WIDTHxHEIGHT in screen pixels, not maximized
+		elif arg.begins_with("--window-size="):
+			var wanted := arg.trim_prefix("--window-size=").split("x")
+			get_window().mode = Window.MODE_WINDOWED
+			get_window().size = Vector2i(int(wanted[0]), int(wanted[1]))
 
 	for i in 10: await get_tree().process_frame
 
@@ -3483,6 +3887,15 @@ func _runSmoke():
 	_check(Document.count(root) == 6, "starter scene has 6 nodes")
 	var blank := _frame()
 	_check(blank.size() == 320 * 240 * 3, "frame size")
+	#a narrow window: icons-only header with one menu button, and a minimum size that keeps the panels whole
+	_compactHeader(true)
+	_check(_menuAll.visible and not _menus[0].visible and playButton.text.is_empty() and _menuAll.get_popup().item_count == _menus.size(),
+		"a narrow window gets the compact header")
+	_compactHeader(false)
+	_check(playButton.text == "Play" and _menus[0].visible, "a wide window gets the full header back")
+	var least := _leastWindow()
+	_check(least.x < 1100 * get_window().content_scale_factor and least.x >= floori(_outer.get_combined_minimum_size().x * 0.6) and not _compact,
+		"the smallest window keeps the panels whole, in about 1000 points")
 	#add / undo / redo
 	_addNode("Node3D", int(root.id))
 	_check(Document.count(_rootNode()) == 7, "add node")
@@ -3498,6 +3911,53 @@ func _runSmoke():
 	_check(_frame() != before, "inspector edit changes the frame")
 	_undo()
 	_check(_frame() == before, "undo restores the frame")
+	#arrow keys move the selection with the Move tool, along the floor axis the view faces
+	viewport._setTool(viewport.Tool.MOVE)
+	var nudgedFrom := Document.global_transform(_rootNode(), 6).origin
+	viewport._nudge3D(KEY_RIGHT, false)
+	var nudgedTo := Document.global_transform(_rootNode(), 6).origin
+	_check(is_equal_approx(nudgedFrom.distance_to(nudgedTo), 0.1) and is_equal_approx(nudgedFrom.y, nudgedTo.y), "arrow keys nudge the selected 3D node")
+	_undo()
+	viewport._nudge3D(KEY_UP, false, true)
+	_check(is_equal_approx(Document.global_transform(_rootNode(), 6).origin.y - nudgedFrom.y, 0.1), "Alt+Up lifts the selected 3D node")
+	_undo()
+	#Snap Object to Floor: a box over a plane (away from the starter scene) comes down onto it, and back up when sunk into it
+	_change("", true, func():
+		var floor := Document.newNode("MeshInstance3D", Document.nextId(_rootNode()), "SnapFloor")
+		floor.mesh = "Plane"
+		floor.scale = [4.0, 1.0, 4.0]
+		floor.position = [20.0, -0.3, 0.0]
+		Document.children(_rootNode()).append(floor)
+		var box := Document.newNode("MeshInstance3D", Document.nextId(_rootNode()), "SnapBox")
+		box.mesh = "Box"
+		box.position = [20.5, 2.0, 0.25]
+		Document.children(_rootNode()).append(box))
+	var snapBox := {}
+
+	for child in Document.children(_rootNode()):
+		if str(child.name) == "SnapBox": snapBox = child
+
+	_select(int(snapBox.id))
+	_render()
+	_check(viewport.snapToFloor() and is_equal_approx(float(Document.find(_rootNode(), int(snapBox.id)).position[1]), 0.2),
+		"Snap Object to Floor puts the box on the plane under it")
+	_change("", true, func(): Document.find(_rootNode(), int(snapBox.id)).position = [20.5, -0.1, 0.25])
+	_render()
+	_check(viewport.snapToFloor() and is_equal_approx(float(Document.find(_rootNode(), int(snapBox.id)).position[1]), 0.2),
+		"a box sunk into the floor comes up onto it")
+	_change("", true, func(): Document.find(_rootNode(), int(snapBox.id)).position = [60.0, 2.0, 0.0])
+	_render()
+	_check(not viewport.snapToFloor(), "nothing under it: the box stays")
+	_undo()
+	_undo()
+	_undo()
+	_undo()
+	_undo()
+	_select(6)
+	_check(Document.global_transform(_rootNode(), 6).origin.is_equal_approx(nudgedFrom), "undo the nudge")
+	#the navigation gizmo: the +Y circle looks down from the top
+	var up: Dictionary = viewport._navAxes()[2]
+	_check(viewport._navAxisAt(viewport._navCenter() + up.offset) == 2, "the navigation gizmo finds its axes")
 	#View > Display Wireframe
 	viewport.setWireframe(true)
 	var wires := _frame()
@@ -3614,7 +4074,7 @@ func _runSmoke():
 	var packPath := _rootDir().path_join(".cache/tests/smoke.jetpack")
 	_check(_exportTo(packPath), "export .jetpack")
 	var bytes := FileAccess.get_file_as_bytes(packPath)
-	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 20]), "package header JETP v20")
+	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 22]), "package header JETP v22")
 	#Visibility Range comes from GeometryInstance3D, as in Godot; Fog is on the WorldEnvironment
 	var inherited := []
 
@@ -3980,8 +4440,98 @@ func _runSmoke():
 	_importApplied("res://models/cube.obj", {"scale": 2.0, "mirror_x": false, "flip_faces": false, "flip_v": false})
 	var large := _meshBounds(lid)
 	_check(small.size() == 2 and large.size() == 2 and is_equal_approx(large[1].x, 2.0 * small[1].x), "import settings rescale the model")
+	#whole numbers come back from the .import JSON as floats
+	_importApplied("res://models/cube.obj", {"scale": 2.0, "mirror_x": false, "flip_faces": false, "flip_v": false, "reduce": 50})
+	_importCache.erase("res://models/cube.obj")
+	_check(_importSettings("res://models/cube.obj").reduce == 50, "whole-number import options are read back (Keep Triangles, Palette FPS)")
 	_importApplied("res://models/decal.png", {"max_size": "32", "palette": "Quantize", "flip_v": false})
 	_check(_textureSize("res://models/decal.png") == Vector2i(32, 32), "texture import reduces the size")
+	#glTF: a two-bone arm whose tip bends ("Bend"), its buffer embedded as base64
+	var arm := StreamPeerBuffer.new()
+
+	for v in [-0.2, 0, 0, 0.2, 0, 0, 0, 0.5, 0, -0.2, 1, 0, 0.2, 1, 0, 0, 1.5, 0]: arm.put_float(v)
+
+	for v in 6:
+		arm.put_u8(0 if v < 3 else 1)
+		arm.put_u8(0); arm.put_u8(0); arm.put_u8(0)
+
+	for v in 6:
+		for w in [1.0, 0.0, 0.0, 0.0]: arm.put_float(w)
+
+	for v in [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1, 0, 1]: arm.put_float(v)
+
+	for v in [0, 0, 0, 1, 0, 0, sin(PI / 4), cos(PI / 4)]: arm.put_float(v)
+
+	for v in [0, 2, 0, 0, 3, 0]: arm.put_float(v)
+
+	#and a lamp that bobs: an animation of a plain node
+	var gltf := {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 1, 3]}],
+		"nodes": [{"name": "Body", "mesh": 0, "skin": 0}, {"name": "Root", "children": [2]}, {"name": "Tip", "translation": [0, 1, 0]},
+			{"name": "Lamp", "translation": [0, 2, 0]}],
+		"meshes": [{"name": "Arm", "primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}],
+		"skins": [{"joints": [1, 2], "inverseBindMatrices": 3}],
+		"animations": [{"name": "Bend", "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}}], "samplers": [{"input": 4, "output": 5}]},
+			{"name": "Bob", "channels": [{"sampler": 0, "target": {"node": 3, "path": "translation"}}], "samplers": [{"input": 4, "output": 6}]}],
+		"buffers": [{"byteLength": arm.data_array.size(), "uri": "data:application/octet-stream;base64," + Marshalls.raw_to_base64(arm.data_array)}],
+		"bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 72}, {"buffer": 0, "byteOffset": 72, "byteLength": 24},
+			{"buffer": 0, "byteOffset": 96, "byteLength": 96}, {"buffer": 0, "byteOffset": 192, "byteLength": 128},
+			{"buffer": 0, "byteOffset": 320, "byteLength": 8}, {"buffer": 0, "byteOffset": 328, "byteLength": 32}, {"buffer": 0, "byteOffset": 360, "byteLength": 24}],
+		"accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3"}, {"bufferView": 1, "componentType": 5121, "count": 6, "type": "VEC4"},
+			{"bufferView": 2, "componentType": 5126, "count": 6, "type": "VEC4"}, {"bufferView": 3, "componentType": 5126, "count": 2, "type": "MAT4"},
+			{"bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR"}, {"bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4"},
+			{"bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC3"}]}
+	project.write("res://models/arm.gltf", JSON.stringify(gltf))
+	_instantiateModel(int(_rootNode().id), "res://models/arm.gltf", Vector3(0, 0, 0))
+	var armGroup := Document.find(_rootNode(), _tab().selected)
+	var skeletonNode := {}
+	var playerNode := {}
+
+	for child in Document.children(armGroup):
+		if str(child.type) == "Skeleton3D": skeletonNode = child
+		if str(child.type) == "AnimationPlayer": playerNode = child
+
+	var bones := []
+
+	for child in Document.children(skeletonNode): bones.append(str(child.get("bone_name", "")))
+
+	_check(str(skeletonNode.get("skeleton", "")) == "res://models/arm.gltf#skin0" and bones == ["Root", "Tip"]
+		and str(playerNode.get("library", "")) == "res://models/arm.gltf#skin0", "a glTF model becomes a Skeleton3D, BoneAttachment3Ds and an AnimationPlayer")
+	var bob: Array = playerNode.get("animations", []).filter(func(a): return str(a.name) == "Bob")
+	var bobKeys: Array = bob[0].tracks[0].keys if not bob.is_empty() and bob[0].tracks.size() == 1 else []
+	_check(bobKeys.size() == 2 and str(bob[0].tracks[0].path) == "Lamp" and str(bob[0].tracks[0].property) == "position"
+		and Vector3(bobKeys[1].value[0], bobKeys[1].value[1], bobKeys[1].value[2]).is_equal_approx(Vector3(0, 3, 0)),
+		"a glTF animation of plain nodes becomes an animation of the AnimationPlayer")
+	var tipBone: Dictionary = Document.children(skeletonNode)[1]
+	_check(is_equal_approx(float(tipBone.position[1]), 1.0) and str(Document.children(tipBone)[0].get("mesh_part", "")) == "Arm_Tip",
+		"the bone attachments start in the rest pose, with their parts")
+	#its animation moves the tip while the game runs
+	_change("", true, func():
+		Document.find(_rootNode(), int(playerNode.id)).autoplay = "Bend"
+		Document.walk(Document.find(_rootNode(), int(skeletonNode.id)), func(n, _p, _d): if str(n.type) == "MeshInstance3D": n.cull_mode = "Disabled")
+		Document.find(_rootNode(), int(armGroup.id)).position = [0.0, 0.0, 2.0])
+	_play(false)
+	_process(0.02)
+	var bentFrom := _frame()
+
+	for i in 20: _process(0.025)
+
+	_check(playing and _frame() != bentFrom, "the imported animation moves the model while the game runs")
+	_stop()
+	#the Animation panel lists the model's clips: read-only, previewed, with a loop saved on the player
+	_select(int(playerNode.id))
+	animation_panel.animation = "Bend"
+	animation_panel.refresh()
+	var bend := animation_panel._current()
+	_check(bend.get("imported", false) and bend.tracks.size() == 1 and bend.tracks[0].keys.size() == 2 and animation_panel._addTrack.disabled
+		and animation_panel._animations.get_item_text(animation_panel._animations.selected).ends_with("(imported)"),
+		"the Animation panel lists the imported clips, read-only")
+	animation_panel._setTime(0.0)
+	var restFrame := _frame()
+	animation_panel._setTime(1.0)
+	_check(_frame() != restFrame, "scrubbing an imported clip previews its pose")
+	animation_panel._setLoop(2)
+	_check(str(Document.find(_rootNode(), int(playerNode.id)).get("library_loops", {}).get("Bend", "")) == "pingpong"
+		and animation_panel._current().loop == "pingpong", "an imported clip's loop is saved on the AnimationPlayer")
 	_check(FileAccess.file_exists(project.toAbs("res://models/decal.png.import")), "import settings saved next to the file")
 	var modelPack := _rootDir().path_join(".cache/tests/smoke_model.jetpack")
 	_check(_exportTo(modelPack) and FileAccess.get_file_as_bytes(modelPack).size() > bytes.size() + 1024, "export ships models and textures")
@@ -4189,5 +4739,5 @@ func _runSmoke():
 		get_tree().quit(1)
 		return
 
-	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, serial monitor, wireframe view")
+	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, glTF import and skeletal animation, serial monitor, wireframe view")
 	get_tree().quit()

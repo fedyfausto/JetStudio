@@ -1,0 +1,24 @@
+extends Camera3D
+
+## Seconds for one turn around the island.
+@export var turn_time := 15.0
+## Closest and farthest distance, reached over 30 seconds.
+@export var near_radius := 15.4
+@export var far_radius := 20.6
+@export var height := 3.2
+
+## The sea mirrors around the shore facing the camera, so the beach is reflected too.
+@export var shore := 6.5
+
+@onready var sea = $"../Sea"
+
+var time := 0.0
+
+
+func _process(delta: float) -> void:
+	time += delta
+	var angle := time / turn_time * TAU
+	var radius := lerpf(near_radius, far_radius, 0.5 - 0.5 * cos(time / 30.0 * TAU))
+	position = Vector3(sin(angle) * radius, height, cos(angle) * radius)
+	look_at(Vector3(0, 1.4, 0))
+	sea.water_mirror_point = Vector3(sin(angle), 0, cos(angle)) * shore

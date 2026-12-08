@@ -1,0 +1,16 @@
+extends Sprite2D
+
+# The lighthouse lamp's glow: an additive 2D sprite that follows the 3D lamp on the screen.
+@onready var camera = $"../Camera3D"
+@onready var lamp = $"../Lighthouse/Lamp"
+
+var time := 0.0
+
+
+func _process(delta: float) -> void:
+	time += delta
+	var at = lamp.global_position
+	visible = not camera.is_position_behind(at)
+	position = camera.unproject_position(at)
+	var pulse := 1.6 + 0.25 * sin(time * 4.0)
+	scale = Vector2(pulse, pulse)

@@ -16,6 +16,8 @@ var apply: Callable
 var sceneRoot: Callable
 # Callable(node) -> Array of {key, label, property, type}.
 var animatable: Callable
+# Callable(player) -> Array of {name, length, source, tracks [{bone, kind, times}]}: the clips of its glTF library.
+var importedClips: Callable
 
 var playerId := 0
 var animation := ""
@@ -33,6 +35,8 @@ var _menuTarget := {}
 var _updating := false
 var _keyShown := []
 var _keepKeyEditor := false
+# imported clips as read-only tracks, per library and clip
+var _importedTracks := {}
 
 var _empty: Label
 var _body: VBoxContainer
@@ -47,7 +51,7 @@ var _playBackwards: Button
 var _addTrack: MenuButton
 var _timeline: Control
 var _scroll: ScrollContainer
-var _keyBox: HBoxContainer
+var _keyBox: HFlowContainer
 var _nodeMenu: PopupMenu
 var _propertyMenu: PopupMenu
 var _contextMenu: PopupMenu
@@ -60,13 +64,16 @@ func _ready():
 	_empty = Label.new()
 	_empty.text = "Select an AnimationPlayer to edit its animations (add one with the + of the Scene dock)."
 	_empty.add_theme_color_override("font_color", Style.MUTED)
+	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_empty)
 	_body = VBoxContainer.new()
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_body)
 
-	var bar := HBoxContainer.new()
-	bar.add_theme_constant_override("separation", 4)
+	#wraps onto a second line in a narrow window
+	var bar := HFlowContainer.new()
+	bar.add_theme_constant_override("h_separation", 4)
+	bar.add_theme_constant_override("v_separation", 4)
 	_body.add_child(bar)
 	_playBackwards = _button(bar, "PlayBackwards", "Play the animation backwards from here", func(): _start(-1.0))
 	_button(bar, "Stop", "Stop", func(): _stopPreview())
@@ -89,7 +96,7 @@ func _ready():
 	_animations = OptionButton.new()
 	_animations.custom_minimum_size.x = 160
 	_animations.item_selected.connect(func(i):
-		animation = _animations.get_item_text(i)
+		animation = str(_animations.get_item_metadata(i))
 		_selected = Vector2i(-1, -1)
 		_setTime(0.0)
 		refresh())
@@ -101,14 +108,15 @@ func _ready():
 	_time = _spin(0.0, 10000.0, 0.01, func(value): _setTime(value))
 	bar.add_child(_time)
 	bar.add_child(_label("Length:"))
-	_length = _spin(0.01, 10000.0, 0.01, func(value): _changeAnimation("length", true, func(a): a.length = value))
+	_length = _spin(0.01, 10000.0, 0.01, func(value):
+		if not _isImported(): _changeAnimation("length", true, func(a): a.length = value))
 	bar.add_child(_length)
 	_loop = OptionButton.new()
 	_loop.add_icon_item(Icons.get_icon("Stop"), "No Loop")
 	_loop.add_icon_item(Icons.get_icon("Loop"), "Loop")
 	_loop.add_icon_item(Icons.get_icon("PingPongLoop"), "Ping-Pong")
 	_loop.tooltip_text = "Animation looping"
-	_loop.item_selected.connect(func(i): _changeAnimation("loop", true, func(a): a.loop = LOOPS[i]))
+	_loop.item_selected.connect(_setLoop)
 	bar.add_child(_loop)
 
 	var spacer := Control.new()
@@ -137,8 +145,9 @@ func _ready():
 	_timeline.gui_input.connect(_timelineInput)
 	_timeline.resized.connect(func(): _timeline.queue_redraw())
 	_scroll.add_child(_timeline)
-	_keyBox = HBoxContainer.new()
-	_keyBox.add_theme_constant_override("separation", 6)
+	_keyBox = HFlowContainer.new()
+	_keyBox.add_theme_constant_override("h_separation", 6)
+	_keyBox.add_theme_constant_override("v_separation", 4)
 	_body.add_child(_keyBox)
 
 	_nodeMenu = PopupMenu.new()
@@ -158,6 +167,19 @@ func _ready():
 	_rename.confirmed.connect(_onRenamed)
 	add_child(_rename)
 	edit(0)
+
+
+# Imported clips keep their loop on the player, by name: library_loops.
+func _setLoop(index: int):
+	if not _isImported():
+		_changeAnimation("loop", true, func(a): a.loop = LOOPS[index])
+		return
+
+	var name := animation
+	_change("loop", true, func(player):
+		if not player.get("library_loops") is Dictionary: player.library_loops = {}
+		player.library_loops[name] = LOOPS[index])
+	refresh()
 
 
 func _toggleAutoplay():
@@ -186,6 +208,15 @@ func _label(text: String) -> Label:
 	return label
 
 
+# A line of help that wraps instead of widening the panel.
+func _hint(text: String) -> Label:
+	var label := _label(text)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.custom_minimum_size.x = 200
+	return label
+
+
 func _spin(low: float, high: float, step: float, changed: Callable) -> SpinBox:
 	var spin := SpinBox.new()
 	spin.min_value = low
@@ -205,11 +236,53 @@ static func _list(player: Dictionary) -> Array:
 	return player.animations if player.get("animations") is Array else []
 
 
+func _allNames(player: Dictionary) -> Array:
+	return _list(player).map(func(a): return str(a.name)) + _imported(player).map(func(c): return str(c.name))
+
+
+# The clips of the player's glTF library; an animation of the player with the same name hides one, as in the runtime.
+func _imported(player: Dictionary) -> Array:
+	if player.is_empty() or str(player.get("library", "")).is_empty() or not importedClips.is_valid(): return []
+
+	var own := _list(player).map(func(a): return str(a.name))
+	return importedClips.call(player).filter(func(c): return not str(c.name) in own)
+
+
 func _current() -> Dictionary:
-	for a in _list(_player()):
+	var player := _player()
+
+	for a in _list(player):
 		if str(a.name) == animation: return a
 
+	for clip in _imported(player):
+		if str(clip.name) == animation: return _importedAnimation(player, clip)
+
 	return {}
+
+
+# An imported clip as the panel shows it: a key per bone channel time, nothing to edit but loop and autoplay.
+func _importedAnimation(player: Dictionary, clip: Dictionary) -> Dictionary:
+	var cacheKey := "%s|%s|%d" % [player.library, clip.name, clip.tracks.size()]
+
+	if not _importedTracks.has(cacheKey):
+		var tracks := []
+
+		for t in clip.tracks:
+			var keys := []
+
+			for at in t.times: keys.append({"time": float(at)})
+
+			tracks.append({"imported": true, "label": "%s: %s" % [t.bone, ["position", "rotation", "scale"][clampi(int(t.kind), 0, 2)]], "keys": keys})
+
+		_importedTracks[cacheKey] = tracks
+
+	var loops: Dictionary = player.library_loops if player.get("library_loops") is Dictionary else {}
+	return {"name": clip.name, "length": maxf(float(clip.length), 0.01), "loop": str(loops.get(clip.name, "linear")),
+		"tracks": _importedTracks[cacheKey], "imported": true, "source": str(clip.get("source", ""))}
+
+
+func _isImported() -> bool:
+	return _current().get("imported", false)
 
 
 func _tracks() -> Array:
@@ -261,9 +334,8 @@ func refresh():
 		playerId = 0
 		return
 
-	var names := []
-
-	for a in _list(player): names.append(str(a.name))
+	var names := _allNames(player)
+	var imported := _imported(player)
 
 	if not animation in names: animation = names[0] if not names.is_empty() else ""
 
@@ -271,19 +343,25 @@ func refresh():
 	_animations.clear()
 
 	for name in names:
-		_animations.add_icon_item(Icons.get_icon("Animation"), name)
+		var clip: Array = imported.filter(func(c): return str(c.name) == name)
+		_animations.add_icon_item(Icons.get_icon("Animation"), name + ("  (imported)" if not clip.is_empty() else ""))
+		_animations.set_item_metadata(_animations.item_count - 1, name)
+
+		if not clip.is_empty():
+			_animations.set_item_tooltip(_animations.item_count - 1, "Imported from %s: read-only, its loop and autoplay are saved on the AnimationPlayer." % clip[0].source)
 
 		if name == animation: _animations.select(_animations.item_count - 1)
 
 	var a := _current()
+	var locked: bool = a.get("imported", false)
 
 	for control in [_animations, _loop, _autoplay, _play, _playBackwards, _addTrack]:
-		control.disabled = a.is_empty() or (read_only and control != _animations)
+		control.disabled = a.is_empty() or (read_only and control != _animations) or (locked and control == _addTrack)
 
 	_time.editable = not a.is_empty()
-	_length.editable = not a.is_empty() and not read_only
+	_length.editable = not a.is_empty() and not read_only and not locked
 
-	for item in [1, 2, 3]: _editMenu.get_popup().set_item_disabled(item, a.is_empty())
+	for item in [1, 2, 3]: _editMenu.get_popup().set_item_disabled(item, a.is_empty() or locked)
 
 	_editMenu.disabled = read_only
 	_length.value = _lengthOf(a) if not a.is_empty() else 1.0
@@ -315,7 +393,7 @@ func _setTime(value: float):
 
 
 func _uniqueName(base: String) -> String:
-	var names := _list(_player()).map(func(a): return str(a.name))
+	var names := _allNames(_player())
 	var name := base
 	var n := 2
 
@@ -360,7 +438,7 @@ func _onRenamed():
 	var name := _renameText.text.strip_edges()
 	var old := animation
 
-	if name.is_empty() or name == old or name in _list(_player()).map(func(a): return str(a.name)): return
+	if name.is_empty() or name == old or name in _allNames(_player()) or _isImported(): return
 	_change("", true, func(player):
 		for a in _list(player):
 			if str(a.name) == old: a.name = name
@@ -376,7 +454,7 @@ static func _newTrack(path: String, property: String, key: String, type: String)
 
 # The Inspector's key icon: a key at the current time, on a new track if the property has none.
 func insertKey(path: String, property: String, key: String, type: String, value: Variant):
-	if _current().is_empty(): return
+	if _current().is_empty() or _isImported(): return
 
 	var at := time
 	_changeAnimation("", true, func(a):
@@ -611,15 +689,28 @@ func _drawTimeline():
 
 		if i == _selected.x: c.draw_rect(Rect2(0, y, NAMES, ROW), Color(Style.ACCENT, 0.12))
 
-		var node := _nodeAt(root, parent, str(track.get("path", ".")))
+		var imported: bool = track.get("imported", false)
+		var node := {"type": "BoneAttachment3D"} if imported else _nodeAt(root, parent, str(track.get("path", ".")))
 		var icon: Texture2D = Icons.forNode(str(node.type)) if not node.is_empty() else Icons.get_icon("NodeWarning")
 
 		if icon: c.draw_texture_rect(icon, Rect2(6, y + 5, 16, 16), false)
 
 		var method: bool = track.get("method", false)
 		var label := "%s: %s" % [str(node.get("name", track.get("path", "?"))), "methods" if method else str(track.get("property", ""))]
-		c.draw_string(font, Vector2(28, y + 17), label, HORIZONTAL_ALIGNMENT_LEFT, NAMES - 80, 13,
+
+		if imported: label = str(track.label)
+
+		c.draw_string(font, Vector2(28, y + 17), label, HORIZONTAL_ALIGNMENT_LEFT, NAMES - (34 if imported else 80), 13,
 			Style.ERROR if node.is_empty() else Color("cdcfd2"))
+
+		if imported:
+			for key in track.keys:
+				var kx := _xOf(float(key.time))
+
+				if kx >= NAMES and kx <= width: c.draw_rect(Rect2(kx - 1.5, y + ROW * 0.5 - 5, 3, 10), Color("8aa4c8"))
+
+			c.draw_line(Vector2(0, y + ROW), Vector2(width, y + ROW), Color(1, 1, 1, 0.05))
+			continue
 
 		if not method:
 			var interp := Icons.get_icon("InterpLinear" if str(track.get("interpolation", "linear")) == "linear" else "InterpRaw")
@@ -694,9 +785,12 @@ func _timelineInput(event: InputEvent):
 		if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			_timeline.grab_focus()
 
-			if event.position.y < RULER and event.position.x >= NAMES:
+			#imported clips only scrub, anywhere on the keys
+			if (event.position.y < RULER or _isImported()) and event.position.x >= NAMES:
 				_drag = {"scrub": true}
 				_setTime(_timeOf(event.position.x))
+			elif _isImported():
+				pass
 			elif row >= 0 and row < tracks.size() and event.position.x < NAMES:
 				if read_only: return
 
@@ -731,7 +825,8 @@ func _timelineInput(event: InputEvent):
 
 			_drag = {}
 
-		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and row >= 0 and row < tracks.size() and event.position.x >= NAMES and not read_only:
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and row >= 0 and row < tracks.size() and event.position.x >= NAMES and not read_only \
+				and not _isImported():
 			var k := _keyAt(row, event.position.x)
 			_menuTarget = {"track": row, "key": k, "time": snappedf(_timeOf(event.position.x), 0.01)}
 			_contextMenu.clear()
@@ -805,8 +900,14 @@ func _rebuildKeyEditor():
 
 	for child in _keyBox.get_children(): child.queue_free()
 
+	var a := _current()
+
+	if a.get("imported", false):
+		_keyBox.add_child(_hint("Imported from %s: read-only. Drag on the keys to preview; loop and autoplay are saved on the AnimationPlayer." % a.source))
+		return
+
 	if not hasKey:
-		_keyBox.add_child(_label("Double-click a track to add a key, or use the key icons in the Inspector. Ctrl+wheel zooms."))
+		_keyBox.add_child(_hint("Double-click a track to add a key, or use the key icons in the Inspector. Ctrl+wheel zooms."))
 		return
 
 	var track: Dictionary = tracks[_selected.x]

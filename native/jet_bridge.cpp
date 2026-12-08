@@ -1,4 +1,5 @@
 #include "jet_bridge.hpp"
+#include "gltf_import.hpp"
 #include "physics.hpp"
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -218,9 +219,53 @@ namespace{
         }
     }
 
+    // An imported clip for the editor: name, length and channels (bone or node, kind, key times; node clips also the values).
+    Dictionary clipInfo(const jetstudio::SkeletalClip& clip, bool bones){
+        Dictionary out;
+        Array channels;
+
+        for(const auto& ch : clip.channels){
+            Dictionary channel;
+            channel["target"] = ch.bone; channel["kind"] = ch.kind; channel["step"] = ch.step;
+            PackedFloat32Array times, values;
+
+            for(float t : ch.times) times.push_back(t);
+
+            if(!bones) for(float v : ch.values) values.push_back(v);
+
+            channel["times"] = times;
+
+            if(!bones) channel["values"] = values;
+
+            channels.push_back(channel);
+        }
+
+        out["name"] = gd(clip.name); out["length"] = clip.length; out["channels"] = channels;
+        return out;
+    }
+
+    bool gltfOptions(const Dictionary& options, jetstudio::GltfImportOptions& out){
+        return real(options, "scale", out.scale) && flag(options, "generate_lods", out.generate_lods) && integer(options, "reduce", out.reduce, 100);
+    }
+
+    // A .glb or .gltf from the editor: its bytes, and the files it names (.bin buffers), read by the editor: {uri: bytes}.
+    bool loadGltf(const PackedByteArray& bytes, const Dictionary& files, const jetstudio::GltfImportOptions& options, jetstudio::GltfModel& model,
+                  std::string& error){
+        const std::vector<uint8_t> file(bytes.ptr(), bytes.ptr() + bytes.size());
+        auto load = [&](const std::string& uri, std::vector<uint8_t>& out){
+            if(files.get(gd(uri), Variant()).get_type() != Variant::PACKED_BYTE_ARRAY) return false;
+
+            const PackedByteArray data = files[gd(uri)];
+            out.assign(data.ptr(), data.ptr() + data.size());
+            return !out.empty();
+        };
+        return jetstudio::importGltf(file, load, options, model, error);
+    }
+
     bool importOptions(const Dictionary& options, jetstudio::ObjImportOptions& out){
         return real(options, "scale", out.scale) && flag(options, "mirror_x", out.mirror_x) && flag(options, "flip_faces", out.flip_faces)
-            && flag(options, "flip_v", out.flip_v);
+            && flag(options, "flip_v", out.flip_v) && flag(options, "generate_lods", out.generate_lods)
+            && integer(options, "reduce", out.reduce, 100);
     }
 
     struct Flattener{
@@ -296,29 +341,11 @@ namespace{
 
             if(models.get(path, Variant()).get_type() != Variant::DICTIONARY) return -1;
 
-            const Dictionary model = models[path];
-            const String obj = model.get("obj", ""), mtl = model.get("mtl", "");
-            const Dictionary options = model.get("options", Dictionary());
-            const int64_t stamp[3] = {int64_t(obj.hash()) << 20 ^ obj.length(), int64_t(mtl.hash()), int64_t(options.hash())};
-            auto& entry = (*parsed)[utf8(path)];
+            const JetBridge::CachedModel* entry = model(path);
 
-            if(!std::equal(stamp, stamp + 3, entry.stamp) || entry.parts.empty()){
-                jetstudio::ObjImportOptions o;
-                std::vector<jetstudio::ObjMaterial> materials;
-                std::string message;
+            if(!entry) return -2;
 
-                if(!importOptions(options, o)){ parsed->erase(utf8(path)); error = "Invalid import options: " + path; return -2; }
-
-                if(!jetstudio::importObj(utf8(obj), utf8(mtl), o, entry.parts, materials, message)){
-                    parsed->erase(utf8(path));
-                    error = path + String(": ") + gd(message);
-                    return -2;
-                }
-
-                std::copy(stamp, stamp + 3, entry.stamp);
-            }
-
-            for(const auto& p : entry.parts){
+            for(const auto& p : entry->parts){
                 if(gd(p.name) != part) continue;
 
                 if(d.meshes.size() >= jetstudio::MaxMeshAssets){ error = "At most 128 models per scene."; return -2; }
@@ -328,6 +355,86 @@ namespace{
             }
 
             return -1;
+        }
+        // Skeleton index for "res://model.glb#skin0" (a Skeleton3D's skeleton, an AnimationPlayer's library); -1 for none, -2 on error.
+        int skeletonIndex(const String& reference){
+            if(reference.is_empty()) return -1;
+
+            for(size_t i = 0; i < d.skeletons.size(); ++i) if(d.skeletons[i].path == utf8(reference)) return int(i);
+
+            const int hash = reference.rfind("#skin");
+            const JetBridge::CachedModel* entry = hash > 0 ? model(reference.substr(0, hash)) : nullptr;
+            const int64_t skin = hash > 0 ? reference.substr(hash + 5).to_int() : -1;
+
+            if(!entry || skin < 0 || skin >= int64_t(entry->skeletons.size())){
+                if(error.is_empty()) error = "Missing skeleton: " + reference;
+
+                return -2;
+            }
+
+            if(d.skeletons.size() >= jetstudio::MaxSkeletons){ error = "At most 16 skeletons per scene."; return -2; }
+
+            d.skeletons.push_back(entry->skeletons[size_t(skin)]);
+            d.skeletons.back().path = utf8(reference);
+            return int(d.skeletons.size()) - 1;
+        }
+        // An imported model, parsed once per version of the file and its import options; null on error.
+        const JetBridge::CachedModel* model(const String& path){
+            if(models.get(path, Variant()).get_type() != Variant::DICTIONARY) return nullptr;
+
+            const Dictionary model = models[path];
+            auto& entry = (*parsed)[utf8(path)];
+
+            if(model.has("gltf")){
+                const PackedByteArray bytes = model["gltf"];
+                const Dictionary options = model.get("options", Dictionary());
+                const int64_t stamp[3] = {int64_t(bytes.size()), int64_t(String(model.get("stamp", "")).hash()), int64_t(options.hash())};
+
+                if(!std::equal(stamp, stamp + 3, entry.stamp) || entry.parts.empty()){
+                    jetstudio::GltfImportOptions o;
+                    jetstudio::GltfModel gltf;
+                    std::string message;
+
+                    if(!gltfOptions(options, o)){ parsed->erase(utf8(path)); error = "Invalid import options: " + path; return nullptr; }
+
+                    if(!loadGltf(bytes, model.get("files", Dictionary()), o, gltf, message)){
+                        parsed->erase(utf8(path));
+                        error = path + String(": ") + gd(message);
+                        return nullptr;
+                    }
+
+                    entry.parts.clear();
+
+                    for(auto& part : gltf.parts) entry.parts.push_back({part.name, "", "", std::move(part.mesh)});
+
+                    entry.skeletons = std::move(gltf.skeletons);
+                    std::copy(stamp, stamp + 3, entry.stamp);
+                }
+
+                return &entry;
+            }
+
+            const String obj = model.get("obj", ""), mtl = model.get("mtl", "");
+            const Dictionary options = model.get("options", Dictionary());
+            const int64_t stamp[3] = {int64_t(obj.hash()) << 20 ^ obj.length(), int64_t(mtl.hash()), int64_t(options.hash())};
+
+            if(!std::equal(stamp, stamp + 3, entry.stamp) || entry.parts.empty()){
+                jetstudio::ObjImportOptions o;
+                std::vector<jetstudio::ObjMaterial> materials;
+                std::string message;
+
+                if(!importOptions(options, o)){ parsed->erase(utf8(path)); error = "Invalid import options: " + path; return nullptr; }
+
+                if(!jetstudio::importObj(utf8(obj), utf8(mtl), o, entry.parts, materials, message)){
+                    parsed->erase(utf8(path));
+                    error = path + String(": ") + gd(message);
+                    return nullptr;
+                }
+
+                std::copy(stamp, stamp + 3, entry.stamp);
+            }
+
+            return &entry;
         }
         int scriptIndex(const String& path){
             const std::string p = utf8(path);
@@ -362,7 +469,8 @@ namespace{
                                                    "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D",
                                                    "RigidBody3D", "Area3D", "CollisionShape3D", "CPUParticles3D", "Sprite3D", "Control",
                                                    "Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D",
-                                                   "RigidBody2D", "Area2D", "CollisionShape2D", "Timer", "AnimationPlayer"})){
+                                                   "RigidBody2D", "Area2D", "CollisionShape2D", "Timer", "AnimationPlayer",
+                                                   "Skeleton3D", "BoneAttachment3D"})){
                     error = "Unsupported node type: " + String(node["type"]); return false;
                 }
 
@@ -383,6 +491,7 @@ namespace{
                     && choice(node, "draw_order", n.draw_order, {"Default", "Background", "On Top"})
                     && real(node, "diffuse", n.diffuse) && flag(node, "reflection", n.reflection)
                     && flag(node, "water_far_edge", n.water_far_edge)
+                    && flag(node, "water_mirror_at_point", n.extras().water_at_point) && vec(node, "water_mirror_point", n.extras().water_point)
                     && choice(node, "blend_mode", n.blend_mode, {"Mix", "Add", "Subtract", "Multiply"})
                     && vec(node, "size", n.extras().size)
                     && choice(node, "background_mode", n.extras().background_mode, {"Color", "Gradient", "Panorama"})
@@ -412,6 +521,10 @@ namespace{
                 uint16_t* cm[] = {&n.visibility_begin, &n.visibility_begin_margin, &n.visibility_end, &n.visibility_end_margin};
 
                 for(int i = 0; i < 4; ++i) *cm[i] = uint16_t(std::clamp(std::round(range[i] * 100), 0.0f, 65535.0f));
+                //lod_bias, in tenths in the runtime
+                float lodBias = n.lod_bias / 10.0f;
+                ok = ok && real(node, "lod_bias", lodBias);
+                n.lod_bias = uint8_t(std::clamp(std::round(lodBias * 10), 1.0f, 255.0f));
                 //physics bodies and shapes; 2D ones have Godot's 2D shape names and one angular velocity.
                 const bool flat = jetstudio::physics::isFlat(n.type);
                 uint32_t layer = n.more().collision_layer, mask = n.more().collision_mask;
@@ -447,6 +560,7 @@ namespace{
                     if(node.has("autoplay")) n.extras().animation = utf8(node["autoplay"]);
 
                     ok = ok && real(node, "speed_scale", n.extras().speed_scale)
+                        && real(node, "playback_default_blend_time", n.extras().default_blend)
                         && readAnimations(node.get("animations", Array()), n.extras().playerAnimations);
                 }
 
@@ -508,10 +622,13 @@ namespace{
                     }
                 }
 
-                uint32_t segments = n.segments, text_scale = n.more().text_scale;
-                ok = ok && integer(node, "segments", segments, 64) && integer(node, "text_scale", text_scale, 8);
+                uint32_t segments = n.segments, text_scale = n.more().text_scale, subdivide[2] = {0, 0};
+                ok = ok && integer(node, "segments", segments, 64) && integer(node, "text_scale", text_scale, 8)
+                    && integer(node, "subdivide_width", subdivide[0], 63) && integer(node, "subdivide_depth", subdivide[1], 63);
                 n.segments = uint16_t(segments);
                 n.extras().text_scale = uint8_t(text_scale);
+                n.extras().subdivide[0] = uint8_t(subdivide[0]);
+                n.extras().subdivide[1] = uint8_t(subdivide[1]);
 
                 if(node.has("text")){
                     if(node["text"].get_type() != Variant::STRING) ok = false;
@@ -533,6 +650,46 @@ namespace{
 
                 if(n.type == NodeType::MeshInstance3D && n.shape == jetstudio::Shape::Mesh)
                     n.mesh = meshIndex(node.get("mesh_file", ""), node.get("mesh_part", ""));
+
+                //imported glTF: a Skeleton3D's model skin, a BoneAttachment3D's bone, an AnimationPlayer's clips
+                if(n.type == NodeType::Skeleton3D){
+                    const int skeleton = skeletonIndex(node.get("skeleton", ""));
+
+                    if(skeleton == -2) return false;
+
+                    n.extras().skeleton = int16_t(skeleton);
+                }
+
+                if(n.type == NodeType::BoneAttachment3D) n.extras().bone_name = utf8(String(node.get("bone_name", "")));
+
+                //the library's clips join the player's own animations, each looping as the Animation panel set it
+                if(n.type == NodeType::AnimationPlayer && !String(node.get("library", "")).is_empty()){
+                    const int skeleton = skeletonIndex(node.get("library", ""));
+
+                    if(skeleton == -2) return false;
+
+                    n.extras().library = utf8(String(node.get("library", "")));
+                    const Dictionary loops = node.get("library_loops", Dictionary());
+                    auto& animations = n.extras().playerAnimations;
+                    const auto& clips = d.skeletons[size_t(skeleton)].clips;
+
+                    for(size_t c = 0; c < clips.size() && animations.size() < jetstudio::MaxAnimations; ++c){
+                        bool own = false;
+
+                        for(const auto& a : animations) own = own || a.name == clips[c].name;
+
+                        if(own) continue;
+
+                        jetstudio::Animation a;
+                        const String loop = loops.get(String::utf8(clips[c].name.c_str()), "linear");
+                        a.name = clips[c].name;
+                        a.length = std::max(clips[c].length, 0.001f);
+                        a.loop = loop == "pingpong" ? 2 : loop == "none" ? 0 : 1;
+                        a.skeleton = int16_t(skeleton);
+                        a.clip = int16_t(c);
+                        animations.push_back(std::move(a));
+                    }
+                }
 
                 if(n.texture == -2 || n.more().sky_texture == -2 || n.mesh == -2) return false;
 
@@ -580,6 +737,7 @@ namespace{
 void JetBridge::_bind_methods(){
     ClassDB::bind_method(D_METHOD("load_scene", "document", "scripts", "assets"), &JetBridge::load_scene);
     ClassDB::bind_method(D_METHOD("import_model", "obj", "mtl", "options"), &JetBridge::import_model);
+    ClassDB::bind_method(D_METHOD("import_gltf", "file", "files", "options"), &JetBridge::import_gltf);
     ClassDB::bind_method(D_METHOD("texture_info", "image", "palette"), &JetBridge::texture_info);
     ClassDB::bind_method(D_METHOD("set_editor_camera", "position", "rotation", "fov"), &JetBridge::set_editor_camera);
     ClassDB::bind_method(D_METHOD("use_editor_camera", "enabled"), &JetBridge::use_editor_camera);
@@ -594,6 +752,7 @@ void JetBridge::_bind_methods(){
     ClassDB::bind_method(D_METHOD("set_input", "mask"), &JetBridge::set_input);
     ClassDB::bind_method(D_METHOD("take_log"), &JetBridge::take_log);
     ClassDB::bind_method(D_METHOD("pick", "x", "y"), &JetBridge::pick);
+    ClassDB::bind_method(D_METHOD("floor_drop", "id"), &JetBridge::floor_drop);
     ClassDB::bind_method(D_METHOD("drawn_rect", "id"), &JetBridge::drawn_rect);
     ClassDB::bind_method(D_METHOD("memory_estimate", "textures_in_place"), &JetBridge::memory_estimate);
     ClassDB::bind_method(D_METHOD("shape_outline", "id"), &JetBridge::shape_outline);
@@ -727,6 +886,81 @@ void JetBridge::set_input_map(const Array& actions){
 
         actions_.push_back(std::move(action));
     }
+}
+
+Dictionary JetBridge::import_gltf(const PackedByteArray& file, const Dictionary& files, const Dictionary& options) const{
+    Dictionary out;
+    jetstudio::GltfImportOptions o;
+    jetstudio::GltfModel model;
+    std::string error;
+
+    if(!gltfOptions(options, o)) error = "Invalid import options.";
+    else loadGltf(file, files, o, model, error);
+
+    out["error"] = gd(error);
+    auto vec = [](jetstudio::Vec3 v){ return godot::Vector3(v.x, v.y, v.z); };
+    Array nodes, parts, materials, images, skeletons;
+
+    for(const auto& n : model.nodes){
+        Dictionary item;
+        item["name"] = gd(n.name); item["parent"] = n.parent; item["skin"] = n.skin; item["bone"] = n.bone;
+        item["position"] = vec(n.position); item["rotation"] = vec(n.rotation); item["scale"] = vec(n.scale);
+        Array list;
+
+        for(int part : n.parts) list.push_back(part);
+
+        item["parts"] = list;
+        nodes.push_back(item);
+    }
+
+    for(const auto& p : model.parts){
+        Dictionary item;
+        item["name"] = gd(p.name); item["material"] = p.material; item["skin"] = p.skin; item["bone"] = p.bone;
+        item["vertices"] = int64_t(p.mesh.vertices.size()); item["triangles"] = int64_t(p.mesh.indices.size() / 3);
+        parts.push_back(item);
+    }
+
+    for(const auto& m : model.materials){
+        Dictionary item;
+        item["name"] = gd(m.name); item["color"] = int64_t(m.color); item["alpha"] = m.alpha; item["image"] = m.image; item["unlit"] = m.unlit;
+        materials.push_back(item);
+    }
+
+    for(const auto& im : model.images){
+        Dictionary item;
+        PackedByteArray bytes;
+        bytes.resize(int64_t(im.bytes.size()));
+
+        if(!im.bytes.empty()) std::memcpy(bytes.ptrw(), im.bytes.data(), im.bytes.size());
+
+        item["name"] = gd(im.name); item["mime"] = gd(im.mime); item["uri"] = gd(im.uri); item["bytes"] = bytes;
+        images.push_back(item);
+    }
+
+    for(size_t s = 0; s < model.skeletons.size(); ++s){
+        Dictionary item;
+        Array bones, clips;
+
+        for(const auto& b : model.skeletons[s].bones){
+            Dictionary bone;
+            bone["name"] = gd(b.name); bone["parent"] = b.parent; bone["position"] = vec(b.position); bone["scale"] = vec(b.scale);
+            bone["rotation"] = godot::Quaternion(b.rotation.x, b.rotation.y, b.rotation.z, b.rotation.w);
+            bones.push_back(bone);
+        }
+
+        for(const auto& c : model.skeletons[s].clips) clips.push_back(clipInfo(c, true));
+
+        item["bones"] = bones; item["clips"] = clips; item["parent"] = model.skeletonParents[s];
+        skeletons.push_back(item);
+    }
+
+    Array nodeClips;
+
+    for(const auto& c : model.nodeClips) nodeClips.push_back(clipInfo(c, false));
+
+    out["nodes"] = nodes; out["parts"] = parts; out["materials"] = materials; out["images"] = images; out["skeletons"] = skeletons;
+    out["node_clips"] = nodeClips;
+    return out;
 }
 
 Dictionary JetBridge::import_model(const String& obj, const String& mtl, const Dictionary& options) const{
@@ -868,6 +1102,15 @@ Array JetBridge::take_log(){
 }
 
 int JetBridge::pick(int x, int y){ return runtime_.pick(x, y); }
+
+// Snap Object to Floor: the move along Y that puts the node on the meshes below, null when there are none.
+godot::Variant JetBridge::floor_drop(int id) const{
+    float drop = 0;
+
+    if(id <= 0 || !runtime_.floor_drop(uint32_t(id), drop)) return godot::Variant();
+
+    return drop;
+}
 
 // A CollisionShape2D's outline in Jet pixels, as last placed (empty for other nodes).
 godot::PackedVector2Array JetBridge::shape_outline(int id) const{

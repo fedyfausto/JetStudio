@@ -14,6 +14,8 @@ namespace Board{
     constexpr int clock = 5, mosi = 7, dc = 63, cs = 62, reset = 92, backlight = -1;
     constexpr int spiMode = 0;
     constexpr int writeHz = 54000000;
+    // bytes per pixel on the wire: the ILI9488 takes RGB888 over SPI (18 bits used)
+    constexpr int pixelBytes = 2;
     constexpr const char* port = "SPI1";
     inline SPI_TypeDef* spi(){ return SPI1; }
 

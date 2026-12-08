@@ -1,0 +1,109 @@
+extends Node3D
+
+## Metres per second.
+@export var walk_speed := 1.2
+@export var run_speed := 3.0
+## Degrees per second.
+@export var turn_speed := 140.0
+## Seconds without keys before the robot shows its moves by itself.
+@export var demo_after := 3.0
+## The demo walks around a circle of this radius.
+@export var demo_radius := 2.4
+
+@onready var player = $AnimationPlayer
+@onready var camera = $"../Camera3D"
+@onready var state = $"../State"
+
+# the demo: animation and seconds
+var steps := [["Idle", 2.0], ["Walk", 4.0], ["Run", 3.5], ["Walk", 2.0], ["Idle", 1.0], ["Wave", 2.6]]
+var step := 0
+var step_time := 0.0
+var quiet := 0.0
+
+
+func _ready() -> void:
+	player.animation_finished.connect(_on_animation_finished)
+
+
+func _process(delta: float) -> void:
+	var turn := Input.get_axis("ui_right", "ui_left")
+	var forward := Input.is_action_pressed("ui_up")
+	var running := Input.is_action_pressed("run")
+	var wave := Input.is_action_just_pressed("ui_accept")
+
+	if turn != 0.0 or forward or wave:
+		quiet = 0.0
+	else:
+		quiet += delta
+
+	if quiet > demo_after:
+		_demo(delta)
+	else:
+		step = 0
+		step_time = 0.0
+		rotation.y += deg_to_rad(turn_speed) * turn * delta
+
+		if forward:
+			_move(run_speed if running else walk_speed, delta)
+			_play("Run" if running else "Walk")
+		elif wave:
+			# a quicker crossfade than the player's Default Blend Time
+			player.play("Wave", 0.15)
+		elif player.current_animation != "Wave":
+			_play("Idle")
+
+	camera.position = camera.position.lerp(position + Vector3(0, 1.7, 4.4), min(1.0, 2.5 * delta))
+	camera.look_at(position + Vector3(0, 1.0, 0))
+	state.text = "%s%s" % [player.current_animation, "  (demo)" if quiet > demo_after else ""]
+
+
+func _play(anim: String) -> void:
+	if player.current_animation != anim:
+		player.play(anim)
+
+
+func _move(speed: float, delta: float) -> void:
+	position += Vector3(sin(rotation.y), 0, cos(rotation.y)) * speed * delta
+
+	# stays on the field
+	if position.length() > 9.0:
+		position = position.normalized() * 9.0
+
+
+func _demo(delta: float) -> void:
+	step_time += delta
+
+	if step_time >= steps[step][1]:
+		step = (step + 1) % steps.size()
+		step_time = 0.0
+
+		if steps[step][0] == "Wave":
+			player.play("Wave", 0.15)
+
+	var anim: String = steps[step][0]
+
+	if anim == "Walk" or anim == "Run":
+		# along the circle's tangent, pulled back onto the circle
+		var flat := Vector3(position.x, 0, position.z)
+		var out := flat.normalized() if flat.length() > 0.1 else Vector3(1, 0, 0)
+		var want := Vector3(-out.z, 0, out.x) + out * (demo_radius - flat.length()) * 0.8
+		_turn_to(atan2(want.x, want.z), delta)
+		_move(run_speed if anim == "Run" else walk_speed, delta)
+		_play(anim)
+	else:
+		# standing still it turns to the camera, to wave at you
+		_turn_to(atan2(camera.position.x - position.x, camera.position.z - position.z), delta)
+
+		if anim == "Idle":
+			_play(anim)
+
+
+func _turn_to(angle: float, delta: float) -> void:
+	var diff := wrapf(angle - rotation.y, -PI, PI)
+	var most := deg_to_rad(turn_speed) * delta
+	rotation.y += clampf(diff, -most, most)
+
+
+func _on_animation_finished(anim: String) -> void:
+	if anim == "Wave":
+		player.play("Idle", 0.4)

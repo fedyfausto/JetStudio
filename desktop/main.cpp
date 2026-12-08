@@ -59,6 +59,8 @@ namespace{
         void begin(jetstudio::Runtime& runtime){
             parity = runtime.nextField();
             runtime.set_framebuffer(fields[size_t(parity)].data());
+            //as the firmware: Water reflects the previous field
+            runtime.set_reflect_buffer(fields[size_t(1 - parity)].data());
         }
         void scanout(const jetstudio::Runtime& runtime){
             for(int y = parity; y < height; y += 2){

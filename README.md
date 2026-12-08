@@ -7,7 +7,7 @@
 </p>
 <!-- markdownlint-enable MD033 MD041 -->
 
-# Jet Studio - prototype 0.7.1
+# Jet Studio - prototype 0.8.0 beta
 
 A **Godot**-style 3D desktop editor, built with Godot's UI, with an **independent C++17** game
 runtime, the **Jet** renderer and the **JetScript** scripting language (GDScript syntax). The
@@ -83,7 +83,7 @@ otherwise make the Wayland driver terminate. The interface scale is changed from
 | --- | --- |
 | <img src="docs/icons/Node.png" width="16" height="16" alt=""> `Node` | organization, global logic |
 | <img src="editor/icons/Node3D.png" width="16" height="16" alt=""> `Node3D` | transform (position, rotation in degrees YXZ, scale); children inherit it |
-| <img src="editor/icons/MeshInstance3D.png" width="16" height="16" alt=""> `MeshInstance3D` | Box, Sphere, Plane, Pyramid, Cylinder, Capsule, Quad, Torus primitives (Godot's default sizes) or a part of an OBJ model (`File`), and material (see below) |
+| <img src="editor/icons/MeshInstance3D.png" width="16" height="16" alt=""> `MeshInstance3D` | Box, Sphere, Plane, Pyramid, Cylinder, Capsule, Quad, Torus primitives (Godot's default sizes) or a part of an OBJ or glTF model (`File`), and material (see below) |
 | (<img src="editor/icons/GeometryInstance3D.png" width="16" height="16" alt=""> `GeometryInstance3D`) | base of `MeshInstance3D` and `Sprite3D`: Visibility Range (`begin`, `end`, margins, fade mode Self) hides or fades a node by its distance from the camera; outside the range Jet skips it entirely |
 | <img src="editor/icons/Sprite3D.png" width="16" height="16" alt=""> `Sprite3D` | a PNG, or one frame of a sprite sheet (`hframes`, `vframes`, `frame`), as a quad in the world: unlit, double-sided, optional billboard, `flip_h`/`flip_v`, `pixel_size`, `modulate` |
 | <img src="editor/icons/Camera3D.png" width="16" height="16" alt=""> `Camera3D` | vertical FOV, near/far, `current`; `unproject_position()` puts 2D halos and labels on 3D points |
@@ -109,7 +109,9 @@ otherwise make the Wayland driver terminate. The interface scale is changed from
 | <img src="editor/icons/TextureRect.png" width="16" height="16" alt=""> `TextureRect` | 2D PNG image, integer scale or free size, transparent key color |
 | <img src="editor/icons/ColorRect.png" width="16" height="16" alt=""> `ColorRect` | solid or semi-transparent rectangle (fades, bars, panels) |
 | <img src="docs/icons/Timer.png" width="16" height="16" alt=""> `Timer` | counts down `wait_time` and emits `timeout`; `one_shot`, `autostart`, `start()`, `stop()`, `time_left` |
-| <img src="editor/icons/AnimationPlayer.png" width="16" height="16" alt=""> `AnimationPlayer` | Godot's animations: keyed values and method calls on the nodes under its parent, loops, autoplay |
+| <img src="editor/icons/AnimationPlayer.png" width="16" height="16" alt=""> `AnimationPlayer` | Godot's animations: keyed values and method calls on the nodes under its parent, loops, autoplay, crossfades; the animations of an imported glTF model (its `library`) |
+| <img src="editor/icons/Skeleton3D.png" width="16" height="16" alt=""> `Skeleton3D` | the bones of an imported glTF model, posed by its animations |
+| <img src="editor/icons/BoneAttachment3D.png" width="16" height="16" alt=""> `BoneAttachment3D` | follows a bone of its Skeleton3D: the model's parts hang from them, and so can a sword or a hat |
 
 <!-- markdownlint-enable MD033 -->
 
@@ -195,8 +197,14 @@ track's icons switch linear/nearest and remove it. The selected key's value, eas
 curve to the next key) or method and arguments are edited under the timeline. Moving the time previews
 the pose in the viewport without changing the scene. Ctrl+wheel zooms, Shift+wheel scrolls.
 
+The animations of an imported glTF model are listed too, marked *(imported)*: their bone tracks are shown
+read-only, the timeline scrubs and previews them, and their loop mode and autoplay are saved on the
+`AnimationPlayer`. The model's animations of plain nodes (a door, a propeller) become the player's own
+animations when the model is dropped, so they can be edited.
+
 Scripts use Godot's API: `$AnimationPlayer.play("open")`, `play_backwards()`, `stop()`, `seek()`,
-`animation_finished` (see `docs/jetscript.md`). Method keys call the node's script functions or engine
+`animation_finished` (see `docs/jetscript.md`). `play("run", 0.3)` crossfades from the animation playing
+over 0.3 seconds; the Inspector's *Default Blend Time* does it for every switch. Method keys call the node's script functions or engine
 methods (`queue_free`, `hide`, `start`...) with their arguments.
 
 ### Particles
@@ -230,7 +238,7 @@ behind the car (17.5 ms per frame, ~57 fields per second).
 Particles are visible in Play (the 3D viewport shows a gizmo with the emission shape and cone).
 On the Nano the `physics_demo` fountain (~70 particles) costs about 1.3 ms of drawing per frame.
 
-### OBJ models
+### Models: OBJ and glTF
 
 Copy an `.obj` (with its `.mtl` and PNG textures) into the project and drag it into the scene or
 the 3D viewport: this creates a `Node3D` with one `MeshInstance3D` per part (OBJ object ×
@@ -238,6 +246,17 @@ material), with color, texture, transparency and shininess taken from the MTL fi
 Godot instantiates an imported scene. Import: scale (file units → meters), Mirror X, Flip Faces
 (models exported inside out), Flip V. The meshes end up in the `.jetpack`; at most 65535
 vertices per part and 262144 per scene.
+
+**glTF 2.0** (`.glb`, or `.gltf` with its `.bin`) is imported the way Godot does it. Dropped into the scene it
+becomes the model's node tree, with one `MeshInstance3D` per part, and colours, textures and transparency from
+its materials. PNG images embedded in the file are saved next to it, so they get the usual texture import options.
+A **skinned** model (a character) becomes a `Skeleton3D` with a `BoneAttachment3D` per bone that carries
+triangles, and an `AnimationPlayer` whose `library` holds the model's animations: `$AnimationPlayer.play("Run")`.
+On the boards the skin is **rigid**, as on the PlayStation: each vertex follows the bone that weighs most on it,
+so a model costs about one object per bone and nothing per vertex. Low-poly characters look the same; soft,
+stretching joints do not bend smoothly. Imported animations loop unless the Animation panel says otherwise, and
+crossfade like Godot's (`play("Run", 0.2)`). Import options: scale, Keep Triangles and
+Generate LODs (Mirror X, Flip Faces and Flip V are for OBJ files only).
 
 The editor keeps an eye on the board's budget. A model or image that brings in a texture over
 96 KiB triggers an offer to import it at 256 px with 256 colors. A model with more than 3000 triangles
@@ -262,13 +281,18 @@ again. Only the import settings change, never the PNG files.
   - perspective or affine UVs;
   - Gouraud, Flat, Unlit, Phong (with specular), Additive (neon, beams), Water (sky reflection
     with ripples), Subtract (fake shadows, dark decals) and Multiply (tinted glass, stains) shading, also from
-    scripts (`shading`). Water can mirror around its far edge instead of the horizon (a lake's far shore reflects
-    right below it), and on the boards it reflects the previous field, already complete;
+    scripts (`shading`). Water can mirror around its far edge or a point (an island's shore) instead of the
+    horizon, so what stands there is reflected right below it; it reflects the previous field on the boards and
+    the previous frame on the PC, so a sea drawn first as Background still shows the island;
   - diffuse coefficient, transparency, Back/Front/Disabled culling and billboard;
   - **Draw Order**: *Background* (drawn first, in scene order, never covers the rest: room,
     floor, sky), *Default*, *On Top* (always on top);
   - **Reflection**: the albedo texture becomes a reflected panorama (chrome, glass), with UVs
     recomputed every frame from camera, position and normals.
+- **LOD**: models are imported with **Generate LODs** (as in Godot, with meshoptimizer): up to three simpler
+  versions of each part. Far away a model draws the simplest one whose change stays under a pixel on the
+  screen; **LOD Bias** keeps the detailed one farther. **Plane** has Godot's Subdivide Width/Depth: big
+  surfaces such as a sea need tiles on the boards, where each triangle gets one depth for fog and sorting.
 - **Sky** (WorldEnvironment): Color, Gradient (sky and ground, with the horizon following the
   camera's tilt, like ProceduralSkyMaterial) or Panorama (2:1 equirectangular image around the
   scene, like PanoramaSkyMaterial).
@@ -282,7 +306,14 @@ again. Only the import settings change, never the PNG files.
 Examples: `examples/jet_blaster` (a side-scrolling 2D shooter: `Sprite2D` stars on three parallax layers, an `AnimatedSprite2D` ship that tilts and fires on its own, enemies, bullets and explosions spawned with `instantiate()` and freed when done, hits found by `Area2D` collision layers and masks and passed on with signals, waves and messages paced by `Timer` nodes connected in the Signals dock, explosions that free themselves with no script, a `Camera2D` that shakes on hits; two buttons move the ship; about 62 fps on the Nano and 83 fps on the Nucleo-F746ZG), `examples/jetrun` (an OutRun-style race: an endless road of recycled segments with curves
 and hills, `Sprite3D` palms and rival cars, the player's car turning through sprite-sheet frames, a start gate with lights,
 two buttons to steer, one script per node: game, track, player, traffic, camera, HUD; about 60 fps on the Nano), `examples/textured_boxes` (JetExamples' "textured boxes" demo, with the CC0 crate),
-`examples/first_world` (panoramic sunset sky) and `examples/neon_car` (the "Neon Motorworks"
+`examples/tropical_island` (after JetExamples' tropical-island demo: a low-poly island made of an OBJ/MTL with
+per-face colours, a tiled sea that reflects the previous field and mirrors around the shore facing the camera,
+the sun's lens flare hidden by the palms, an additive glow on the lighthouse that follows it on the screen with
+`unproject_position()`, an orbiting camera), `examples/skeleton_demo` (a robot imported from glTF with 11 bones and four
+clips, Idle, Walk, Run and Wave: Up walks, Shift runs, Space waves, the arrows turn, and switching crossfades through the
+player's Default Blend Time or `play("Wave", 0.15)`; Wave does not loop and goes back to Idle on `animation_finished`;
+left alone for 3 seconds it shows its moves by itself, so it plays on a board without buttons; a windmill whose blades
+are a glTF animation of plain nodes, imported as an editable animation), `examples/first_world` (panoramic sunset sky) and `examples/neon_car` (the "Neon Motorworks"
 demo: neon workshop, OBJ car with Phong paint and chrome windows, script-driven orbiting camera,
 2D titles). The demo's car has no license and is not in the repository:
 `./jet-studio examples` copies it locally from `third_party/JetExamples` (ignored by Git). Analysis and roadmap for porting the
@@ -309,8 +340,12 @@ in the 2D screen, a 3D one in the 3D screen; Ctrl+F1/F2 switch.
 In the **3D** screen the navigation is Godot's: **middle button** orbits, **Shift+middle** pans, **Ctrl+middle** zooms,
 **right button** looks around, with **WASD/QE** to fly (Shift for speed, wheel = speed),
 **wheel** zooms, **Alt+left** emulates the middle button (touchpad), **F** focuses the selection,
-numpad 1/3/7 for front/right/top views. Tools: Q select, W move, E rotate, R scale,
-T local space, Y snap. The editor camera is separate from the game's `Camera3D`; when a camera
+numpad 1/3/7 for front/right/top views, or Godot's **navigation gizmo** at the top right (click an
+axis to look along it, drag it to orbit). Tools: Q select, W move, E rotate, R scale, T local space,
+Y snap (or hold **Ctrl** while dragging). With the Move tool the **arrow keys** move the selection on the
+floor as the view faces it (0.1 m, Shift 1 m, 0.5 m with Snap) and Alt+Up/Down lift and lower it. **Transform > Snap Object
+to Floor** (Page Down), as in Godot, drops the selection with its children onto the meshes under it (or lifts it out of
+the ground it is sunk into). The editor camera is separate from the game's `Camera3D`; when a camera
 is selected, **Preview** shows its view. **View > Display Wireframe** draws the meshes' edges only.
 
 ## Scripts (JetScript)
@@ -487,15 +522,17 @@ Without PSRAM the scene has to fit in the internal RAM: on a Nucleo-F746ZG most 
 | --- | --- |
 | ILI9341 2.4"/2.8" | 320×240 (**tested**) |
 | ST7796 3.5"/4" | 480×320 (the JetExamples demo display, SPI 80 MHz) |
+| ILI9488 3.5" | 480×320 (**tested** at 40 MHz; 3 bytes per pixel over SPI, so about half the frame rate of an ST7796) |
 | ST7789 2" / 1.3"–1.54" / 1.9" | 320×240 / 240×240 / 320×170 |
 | GC9A01 1.28" round | 240×240 |
 | ST7735S 1.8" | 160×128 |
-| Custom | controller (ILI9341, ST7789, ST7796, GC9A01, ST7735S), panel, offset, colors |
+| Custom | controller (ILI9341, ST7789, ST7796, ILI9488, GC9A01, ST7735S), panel, offset, colors |
 
-All combinations compile; Nano ESP32 + ILI9341 and Nucleo-F746ZG + ILI9341 have been tested on hardware. ESP32-P4
-boards (supported by Jet) are not available yet: the PlatformIO espressif32 7.0.1 builder
-used by Jet Studio does not know them. The ILI9488 is excluded: over SPI it only accepts 18-bit
-colors. New boards or displays are added with a JSON file in `hardware/`.
+All combinations compile; Nano ESP32 + ILI9341, Nano ESP32 + ILI9488 and Nucleo-F746ZG + ILI9341 have been tested
+on hardware. ESP32-P4 boards (supported by Jet) are not available yet: the PlatformIO espressif32 7.0.1 builder
+used by Jet Studio does not know them. Over SPI the ILI9488 only accepts 18-bit colors: the ESP32 firmware
+turns each row into 3-byte pixels as it sends it (not on STM32 yet). New boards or displays are added with a
+JSON file in `hardware/`.
 
 Reference wiring for the Nano (ILI9341, SPI 40 MHz): SCK GPIO48 (D13), MOSI GPIO38 (D11),
 CS GPIO21 (D10), DC GPIO9 (D6), RESET GPIO18 (D9), MISO not connected, LED to 3V3. PlatformIO
@@ -519,7 +556,7 @@ package and the project have the same actions.
   (save them to update the file).
 - `.jet`: JetScript script.
 - `*.import`: import settings of a PNG or OBJ (JSON, next to the file).
-- `.jetpack`: binary package version 20; versions 18 and 19 still load (resolution, Input Map, every scene of the project with its 3D and 2D nodes, animations and signal connections, autoloads, materials, converted textures, imported meshes, script bytecode, exported values)
+- `.jetpack`: binary package version 22; versions 18 to 21 still load (resolution, Input Map, every scene of the project with its 3D and 2D nodes, animations and signal connections, autoloads, materials, converted textures, imported meshes, script bytecode, exported values)
   read by the runtime. The bytecode has a version, an instruction-set fingerprint and a CRC; on
   load every operand and jump is verified. A package must be re-exported when the JetScript version changes.
 
@@ -792,7 +829,8 @@ runtime/script/  JetScript: lexer, parser, compiler, virtual machine
 desktop/      SDL2 player, independent of Godot
 firmware/     ESP-IDF + display driver, no dependencies on Godot
 firmware_stm32/  Firmware for STM32 F4/F7 (Arduino STM32 core + LovyanGFX)
-examples/     Example projects (first_world, textured_boxes, neon_car, physics_demo)
+examples/     Example projects (first_world, textured_boxes, neon_car, physics_demo, jet_blaster, jetrun, tropical_island,
+              skeleton_demo)
 tools/        Setup, build, assets, examples, launcher and asynchronous jobs
 ```
 

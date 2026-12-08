@@ -48,6 +48,7 @@ static func forFile(path: String) -> Texture2D:
 		"jetpack": return get_icon("Object")
 		"png": return get_icon("ImageTexture")
 		"obj": return get_icon("ArrayMesh")
+		"glb", "gltf": return get_icon("PackedScene")
 		"mtl": return get_icon("StandardMaterial3D")
 
 	return get_icon("File")

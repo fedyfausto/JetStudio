@@ -10,6 +10,7 @@ signal model_dropped(path: String, position: Vector3)
 signal control_moved(id: int, position: Vector2, final: bool)
 # 2D view gizmos: position, rotation_degrees, scale, size...
 signal canvas_edited(id: int, values: Dictionary, final: bool)
+signal status_message(text: String)
 
 const Document := preload("res://scripts/scene_document.gd")
 const Style := preload("res://scripts/theme.gd")
@@ -73,11 +74,15 @@ var _localButton: Button
 var _snapButton: Button
 var _previewButton: Button
 var _viewMenu: MenuButton
+var _transformMenu: MenuButton
 var _badge: Label
 var _nav := Nav.NONE
 var _press := Vector2.ZERO
 var _leftDown := false
 var _hoverAxis := -1
+# Godot's navigation gizmo: the axis circle under the cursor (0..5 = +X, -X, +Y, -Y, +Z, -Z) and a drag that started on it
+var _hoverNav := -1
+var _navDrag := false
 var _drag := {}
 # [{id, position}]
 var _gizmoIcons := []
@@ -106,10 +111,18 @@ func _ready():
 	_localButton = _barButton("Object", "Use Local Space (T)", true)
 	_localButton.toggled.connect(func(on): localSpace = on; overlay.queue_redraw())
 	bar.add_child(_localButton)
-	_snapButton = _barButton("Snap", "Snap: 0.5 m · 15° · 10% (Y)", true)
+	_snapButton = _barButton("Snap", "Snap: 0.5 m · 15° · 10% (Y, or hold Ctrl)", true)
 	_snapButton.toggled.connect(func(on): snap = on)
 	bar.add_child(_snapButton)
 	bar.add_child(VSeparator.new())
+	#Godot's Transform menu of the 3D view
+	_transformMenu = MenuButton.new()
+	_transformMenu.text = "Transform"
+	_transformMenu.tooltip_text = "Transform the selection"
+	_transformMenu.get_popup().add_item("Snap Object to Floor  (PgDown)", 0)
+	_transformMenu.get_popup().id_pressed.connect(func(_id): snapToFloor())
+	bar.add_child(_transformMenu)
+	_tools3D.append(_transformMenu)
 	_viewMenu = MenuButton.new()
 	_viewMenu.text = "View"
 	_viewMenu.tooltip_text = "Preset views and view options"
@@ -161,7 +174,9 @@ func _ready():
 	overlay = Control.new()
 	overlay.clip_contents = true
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	overlay.draw.connect(_drawOverlay)
+	overlay.draw.connect(func():
+		_drawOverlay()
+		_drawNavGizmo())
 	area.add_child(overlay)
 	_badge = Label.new()
 	_badge.position = Vector2(12, 9)
@@ -222,7 +237,7 @@ func setMode2D(on: bool):
 	for button in _tools3D: button.visible = not on
 
 	_toolButtons[Tool.SCALE].tooltip_text = "Scale Mode (S)" if on else "Scale Mode (R)"
-	_snapButton.tooltip_text = "Snap: 8 px · 15° · 10% (Y, or hold Ctrl)" if on else "Snap: 0.5 m · 15° · 10% (Y)"
+	_snapButton.tooltip_text = "Snap: 8 px · 15° · 10% (Y, or hold Ctrl)" if on else "Snap: 0.5 m · 15° · 10% (Y, or hold Ctrl)"
 
 	if on and previewCamera: _previewButton.button_pressed = false
 
@@ -990,7 +1005,7 @@ func _input_event(event: InputEvent):
 	elif event is InputEventMagnifyGesture:
 		_zoom(1.0 / event.factor)
 		area.accept_event()
-	elif event is InputEventKey and event.pressed and not event.echo:
+	elif event is InputEventKey and event.pressed:
 		_key(event)
 
 
@@ -1013,7 +1028,19 @@ func _mouseButton(event: InputEventMouseButton):
 
 			if DisplayServer.get_name() != "Wayland": area.warp_mouse(event.position)
 	elif event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
+		if event.pressed and _onNavGizmo(event.position):
+			#Godot's navigation gizmo: dragging orbits, a click on an axis looks along it
+			_leftDown = true
+			_press = event.position
+			_navDrag = true
+			_nav = Nav.ORBIT
+		elif not event.pressed and _navDrag:
+			_leftDown = false
+			_navDrag = false
+			_nav = Nav.NONE
+
+			if _press.distance_to(event.position) < 4.0 and _hoverNav >= 0: _onViewMenu([4, 5, 0, 1, 2, 3][_hoverNav])
+		elif event.pressed:
 			_leftDown = true
 			_press = event.position
 
@@ -1063,10 +1090,12 @@ func _mouseMotion(event: InputEventMouseMotion):
 		Nav.GIZMO: _updateDrag(event.position)
 		Nav.MOVE_2D: _updateMove2D(event.position, false)
 		_:
-			var axis := _pickAxis(event.position) if not playing and not _leftDown else -1
+			var nav := _navAxisAt(event.position)
+			var axis := _pickAxis(event.position) if not playing and not _leftDown and nav < 0 and not _onNavGizmo(event.position) else -1
 
-			if axis != _hoverAxis:
+			if axis != _hoverAxis or nav != _hoverNav:
 				_hoverAxis = axis
+				_hoverNav = nav
 				overlay.queue_redraw()
 
 	area.accept_event()
@@ -1595,6 +1624,19 @@ func _zoom(factor: float):
 
 
 func _key(event: InputEventKey):
+	if event.keycode == KEY_PAGEDOWN and not event.ctrl_pressed and not event.alt_pressed and _nav != Nav.FREELOOK:
+		snapToFloor()
+		area.accept_event()
+		return
+
+	#the arrows belong to the view: they move the selection (Alt+Up/Down lift and lower it), never the focus to another panel
+	if event.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN] and not event.ctrl_pressed and _nav != Nav.FREELOOK:
+		_nudge3D(event.keycode, event.shift_pressed, event.alt_pressed)
+		area.accept_event()
+		return
+
+	if event.echo: return
+
 	if event.ctrl_pressed and event.keycode == KEY_D:
 		duplicate_requested.emit()
 	elif event.keycode == KEY_DELETE:
@@ -1789,6 +1831,8 @@ func _updateDrag(at: Vector2):
 	var global: Transform3D = _drag.global
 	var axis: Vector3 = _drag.dir
 	var result := global
+	#holding Ctrl snaps, as in Godot
+	var snapping := snap or Input.is_key_pressed(KEY_CTRL)
 
 	if tool == Tool.MOVE:
 		var param = _axisParam(at, global.origin, axis)
@@ -1797,7 +1841,7 @@ func _updateDrag(at: Vector2):
 
 		var offset: float = param - _drag.start
 
-		if snap: offset = snappedf(offset, 0.5)
+		if snapping: offset = snappedf(offset, 0.5)
 
 		result.origin = global.origin + axis * offset
 	elif tool == Tool.ROTATE:
@@ -1809,7 +1853,7 @@ func _updateDrag(at: Vector2):
 		var v1: Vector3 = hit - global.origin
 		var angle := atan2(axis.dot(v0.cross(v1)), v0.dot(v1))
 
-		if snap: angle = snappedf(angle, deg_to_rad(15.0))
+		if snapping: angle = snappedf(angle, deg_to_rad(15.0))
 
 		result.basis = Basis(axis, angle) * global.basis
 	elif tool == Tool.SCALE:
@@ -1819,7 +1863,7 @@ func _updateDrag(at: Vector2):
 
 		var ratio: float = param / _drag.start
 
-		if snap: ratio = snappedf(ratio, 0.1)
+		if snapping: ratio = snappedf(ratio, 0.1)
 
 		var scale: Vector3 = _drag.scale
 		var component: float = scale[_drag.axis] * ratio
@@ -1847,3 +1891,127 @@ func _endDrag():
 	if not node.is_empty(): transform_edited.emit(selected, Document.localTransform(node), true)
 
 	overlay.queue_redraw()
+
+
+# Godot's navigation gizmo, at the top right of the 3D view: the world axes as the camera sees them.
+const NAV_RADIUS := 34.0
+
+
+func _navCenter() -> Vector2:
+	var rect := _imageRect()
+	return rect.position + Vector2(rect.size.x - NAV_RADIUS - 12.0, NAV_RADIUS + 12.0)
+
+
+func _onNavGizmo(at: Vector2) -> bool:
+	return not mode_2d and not previewCamera and not root.is_empty() and at.distance_to(_navCenter()) < NAV_RADIUS + 10.0
+
+
+# Screen offset and depth (towards the viewer is positive) of each axis end: +X, -X, +Y, -Y, +Z, -Z.
+func _navAxes() -> Array:
+	var out := []
+
+	for i in 6:
+		var direction := Vector3.ZERO
+		direction[i >> 1] = 1.0 if i % 2 == 0 else -1.0
+		var c := Vector3(viewBasis.x.dot(direction), viewBasis.y.dot(direction), viewBasis.z.dot(direction))
+		out.append({"index": i, "offset": Vector2(c.x, -c.y) * NAV_RADIUS, "depth": c.z})
+
+	return out
+
+
+func _navAxisAt(at: Vector2) -> int:
+	if not _onNavGizmo(at): return -1
+
+	var best := -1
+	var depth := -INF
+
+	for axis in _navAxes():
+		if at.distance_to(_navCenter() + axis.offset) < 9.0 and axis.depth > depth:
+			best = axis.index
+			depth = axis.depth
+
+	return best
+
+
+func _drawNavGizmo():
+	if mode_2d or previewCamera or root.is_empty(): return
+
+	overlay.draw_set_transform(-overlay.position)
+	var center := _navCenter()
+
+	if _hoverNav >= 0 or _navDrag or _onNavGizmo(area.get_local_mouse_position()):
+		overlay.draw_circle(center, NAV_RADIUS + 10.0, Color(1, 1, 1, 0.08))
+
+	var axes := _navAxes()
+	axes.sort_custom(func(a, b): return a.depth < b.depth)
+	var font := ThemeDB.fallback_font
+
+	for axis in axes:
+		var color: Color = Style.AXIS[int(axis.index) >> 1]
+		var end: Vector2 = center + axis.offset
+		var hovered: bool = axis.index == _hoverNav
+
+		if axis.index % 2 == 0:
+			overlay.draw_line(center, end, color, 2.0, true)
+			overlay.draw_circle(end, 8.0, color.lightened(0.35) if hovered else color)
+			var letter := "XYZ"[int(axis.index) >> 1]
+			overlay.draw_string(font, end + Vector2(-4, 4), letter, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.08, 0.08, 0.1))
+		else:
+			overlay.draw_circle(end, 7.0, color.lightened(0.35) if hovered else color.darkened(0.45))
+
+
+# Arrow keys move the selected 3D node with the Move tool, on the floor as the view faces it (the nearest world axes);
+# Page Up/Down lift it. 0.1 m a press, 0.5 m with Snap, 1 m with Shift.
+func _nudge3D(key: int, far: bool, vertical: bool = false) -> bool:
+	var node := Document.find(root, selected) if selected > 0 and not playing and not previewCamera and tool == Tool.MOVE else {}
+
+	if node.is_empty() or not Document.is3D(str(node.type)): return false
+
+	var step := 1.0 if far else (0.5 if snap else 0.1)
+	var direction := Vector3.ZERO
+
+	if vertical and key in [KEY_UP, KEY_DOWN]: direction = Vector3.UP if key == KEY_UP else Vector3.DOWN
+	else:
+		var forward := -viewBasis.z
+
+		#looking straight down: up on the screen is forward
+		if Vector2(forward.x, forward.z).length() < 0.2: forward = viewBasis.y
+
+		var right := _floorAxis(viewBasis.x)
+		var ahead := _floorAxis(forward)
+		direction = {KEY_LEFT: -right, KEY_RIGHT: right, KEY_UP: ahead, KEY_DOWN: -ahead}[key]
+
+	var global := Document.global_transform(root, selected)
+	global.origin += direction * step
+	var parent := Document.parentOf(root, selected)
+	var parentGlobal := Document.global_transform(root, int(parent.id)) if not parent.is_empty() and Document.is3D(str(parent.type)) else Transform3D.IDENTITY
+	transform_edited.emit(selected, parentGlobal.affine_inverse() * global, true)
+	return true
+
+
+# Godot's Snap Object to Floor: the selection, with its children, drops (or rises, when sunk) onto the meshes under it.
+func snapToFloor() -> bool:
+	var node := Document.find(root, selected) if selected > 0 and not playing and bridge != null and not mode_2d else {}
+
+	if node.is_empty() or not Document.is3D(str(node.type)):
+		status_message.emit("Snap Object to Floor: select a 3D node first.")
+		return false
+
+	var drop = bridge.floor_drop(selected)
+
+	if drop == null:
+		status_message.emit("Snap Object to Floor: there is no mesh under %s." % node.name)
+		return false
+
+	var global := Document.global_transform(root, selected)
+	global.origin.y += float(drop)
+	var parent := Document.parentOf(root, selected)
+	var parentGlobal := Document.global_transform(root, int(parent.id)) if not parent.is_empty() and Document.is3D(str(parent.type)) else Transform3D.IDENTITY
+	transform_edited.emit(selected, parentGlobal.affine_inverse() * global, true)
+	return true
+
+
+func _floorAxis(v: Vector3) -> Vector3:
+	if absf(v.x) >= absf(v.z): return Vector3(signf(v.x), 0, 0)
+
+	return Vector3(0, 0, signf(v.z))

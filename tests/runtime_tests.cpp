@@ -1,9 +1,11 @@
+#include "gltf_import.hpp"
 #include "obj_import.hpp"
 #include "runtime.hpp"
 #include "script_host.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -2051,6 +2053,42 @@ void animationPlayerTests(){
     Description bad = d;
     bad.nodes[2].extras().playerAnimations[0].tracks[0].keys[1].time = 5;
     check(!editor.load(bad, error), "keys past the animation's length are refused");
+
+    //crossfade: playback_default_blend_time, and play(name, custom_blend)
+    Description fade;
+    fade.nodes.push_back(node(1, -1, NodeType::Node2D, "Main"));
+    fade.nodes.push_back(node(2, 0, NodeType::Node2D, "Box"));
+    auto blender = node(3, 0, NodeType::AnimationPlayer, "Player");
+    Animation left, right;
+    left.name = "left"; left.loop = 1;
+    right.name = "right"; right.loop = 1;
+    AnimationTrack at0; at0.path = "Box"; at0.property = "position"; at0.keys = {key(0, Value(jetscript::Vector2{0, 0}))};
+    AnimationTrack at100 = at0; at100.keys = {key(0, Value(jetscript::Vector2{100, 0}))};
+    left.tracks = {at0};
+    right.tracks = {at100};
+    blender.extras().playerAnimations = {left, right};
+    blender.extras().animation = "left";
+    blender.extras().default_blend = 0.5f;
+    fade.nodes.push_back(blender);
+    fade.nodes[0].script = 0;
+    fade.scripts.push_back({"res://fade.jet",
+        "extends Node2D\nvar t := 0.0\n"
+        "func _ready():\n\tprint(\"blend \", $Player.playback_default_blend_time)\n"
+        "func _process(delta):\n\tt += delta\n"
+        "\tif t >= 0.2 and t - delta < 0.2:\n\t\t$Player.play(\"right\")\n"
+        "\tif t >= 1.0 and t - delta < 1.0:\n\t\t$Player.play(\"left\", 0.0)\n", {}});
+    const auto fadeBytes = encode_pack(fade, error);
+    Runtime faded;
+    check(faded.load_pack(fadeBytes.data(), fadeBytes.size(), error) && faded.start(diagnostics), "a crossfade scene starts");
+    simulate(faded, 0.45f);
+    const float midway = positionOf(faded, 2).x;
+    simulate(faded, 0.45f);
+    const float arrived = positionOf(faded, 2).x;
+    simulate(faded, 0.15f);
+    check(midway > 35 && midway < 65 && std::abs(arrived - 100) < 0.01f, "play() fades from the old animation over the default blend time");
+    check(std::abs(positionOf(faded, 2).x) < 0.01f, "play(name, 0) switches at once");
+    const auto fadeLog = runLog(faded);
+    check(std::find(fadeLog.begin(), fadeLog.end(), "blend 0.5") != fadeLog.end(), "playback_default_blend_time is read from the package");
 }
 
 // WorldEnvironment depth fog and GeometryInstance3D visibility range, seen through the scene camera (0, 2, 5).
@@ -2344,6 +2382,17 @@ void postfxTests(){
           "the package keeps the post-processing");
 }
 
+void specularTests(){
+    //specular is a Phong highlight (and the water's ripples) only, as the Inspector shows it
+    auto shaded = [](Shading shading, float specular){
+        Description d = scene();
+        d.nodes[3].shading = shading; d.nodes[3].specular = specular;
+        return playScene(d);
+    };
+    check(shaded(Shading::Gouraud, 0.5f) == shaded(Shading::Gouraud, 0) && shaded(Shading::Flat, 0.9f) == shaded(Shading::Flat, 0),
+          "Gouraud and Flat ignore specular (Jet keeps its fast lighting)");
+}
+
 void canvasTests(){
     std::string error;
     std::vector<ScriptDiagnostic> diagnostics;
@@ -2427,7 +2476,7 @@ void canvasTests(){
     Description back;
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[1].mirror_h && back.nodes[1].mirror_v
           && back.nodes[1].blend_mode == CanvasBlend::Multiply && back.nodes[2].black_border && back.nodes[2].water_far_edge
-          && bytes[4] == 20, "the package (v20) keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
+          && bytes[4] == 22, "the package keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
 }
 
 void waterTests(){
@@ -2467,6 +2516,255 @@ void waterTests(){
     };
     check(redRows(edge, Height / 2 + 25, Height / 2 + 50) > 2 * redRows(horizon, Height / 2 + 25, Height / 2 + 50) + 100,
           "reflections mirror around the far shore");
+
+    //Mirror at Point: a sea reaching the horizon, mirrored at the block (an island's centre)
+    Description sea = lake;
+    sea.nodes[2].scale = {60, 1, 60};
+    sea.nodes[2].extras().subdivide[0] = sea.nodes[2].extras().subdivide[1] = 5;
+    const auto open = playScene(sea);
+    sea.nodes[2].extras().water_at_point = true;
+    sea.nodes[2].extras().water_point = {0, 0, -4.5f};
+    const auto anchored = playScene(sea);
+    check(redRows(anchored, Height / 2 + 25, Height / 2 + 50) > 2 * redRows(open, Height / 2 + 25, Height / 2 + 50) + 100,
+          "Mirror at Point mirrors around the point on the water");
+    Description moved = sea;
+    moved.nodes[2].extras().water_point = {};
+    moved.nodes[0].script = 0;
+    moved.scripts.push_back({"res://shore.jet", "extends Node3D\nfunc _process(delta):\n\t$Water.water_mirror_point = Vector3(0, 0, -4.5)\n", {}});
+    check(playScene(moved) == anchored, "scripts move the mirror point");
+
+    //Godot's PlaneMesh subdivisions: (w + 1) x (d + 1) quads
+    auto planeTriangles = [&](int width, int depth){
+        Description d = scene();
+        d.nodes[3].shape = Shape::Plane; d.nodes[3].scale = {2, 1, 2};
+        d.nodes[3].extras().subdivide[0] = uint8_t(width); d.nodes[3].extras().subdivide[1] = uint8_t(depth);
+        Runtime r;
+        std::string error;
+
+        if(!r.load(d, error)) return -1;
+
+        r.set_editor_camera({0, 3, 3}, {-0.8f, 0, 0}, 70);
+        r.render();
+        return r.triangles();
+    };
+    check(planeTriangles(0, 0) == 2 && planeTriangles(3, 1) == 16, "Plane subdivide_width and subdivide_depth make a grid");
+
+    Description saved = sea;
+    std::string error;
+    const auto bytes = encode_pack(saved, error);
+    Description back;
+    check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[2].more().water_at_point && back.nodes[2].more().water_point.z == -4.5f
+          && back.nodes[2].more().subdivide[0] == 5 && !back.nodes[3].hasExtras(), "the package keeps the subdivisions and the mirror point");
+}
+
+void lodTests(){
+    std::string error;
+    //a finely tessellated sphere, as an imported model
+    MeshAsset ball;
+    ball.path = "res://ball.obj#Ball";
+    const int rings = 32, sides = 48;
+
+    for(int r = 0; r <= rings; ++r)
+        for(int s = 0; s <= sides; ++s){
+            const float a = Pi * r / rings, b = 2 * Pi * s / sides;
+            const Vec3 p{std::sin(a) * std::cos(b), std::cos(a), std::sin(a) * std::sin(b)};
+            ball.vertices.push_back({p * 0.5f, p, float(s) / sides, float(r) / rings});
+        }
+
+    for(int r = 0; r < rings; ++r)
+        for(int s = 0; s < sides; ++s){
+            const uint16_t a = uint16_t(r * (sides + 1) + s), b = uint16_t(a + sides + 1);
+            ball.indices.insert(ball.indices.end(), {a, uint16_t(a + 1), b, uint16_t(a + 1), uint16_t(b + 1), b});
+        }
+
+    {
+        MeshAsset smaller = ball;
+        reduceMesh(smaller, 25);
+        bool inside = !smaller.indices.empty();
+
+        for(uint16_t i : smaller.indices) inside = inside && i < smaller.vertices.size();
+
+        check(inside && smaller.indices.size() <= ball.indices.size() * 30 / 100 && smaller.indices.size() >= ball.indices.size() * 15 / 100
+              && smaller.vertices.size() < ball.vertices.size() / 2, "Keep Triangles 25% keeps about a quarter of the triangles");
+    }
+
+    generateLods(ball);
+    check(ball.lods.size() >= 2 && ball.lods[0].indices.size() < ball.indices.size() && ball.lods[1].indices.size() < ball.lods[0].indices.size()
+          && ball.lods[0].error <= ball.lods[1].error, "Generate LODs makes coarser levels with a growing error");
+
+    Description d = scene();
+    d.meshes.push_back(ball);
+    d.nodes[3].shape = Shape::Mesh; d.nodes[3].mesh = 0;
+    //the ball at the origin, the camera `distance` metres away
+    auto triangles = [&](float distance, float bias){
+        Description v = d;
+        v.nodes[3].position = {0, 0.5f, 0};
+        v.nodes[3].lod_bias = uint8_t(bias * 10);
+        Runtime r;
+
+        if(!r.load(v, error)) return -1;
+
+        r.set_editor_camera({0, 0.5f, distance}, {0, 0, 0}, 70);
+        r.render();
+        return r.triangles();
+    };
+    const int full = triangles(5, 25.5f), coarse = triangles(5, 1), closer = triangles(1.2f, 1);
+    check(full > 0 && coarse > 0 && coarse < full / 3, "a small model draws a simpler LOD when the change is under a pixel");
+    check(closer > coarse, "closer, it switches back to a more detailed LOD");
+
+    Description saved = d;
+    saved.nodes[3].lod_bias = 37;
+    const auto bytes = encode_pack(saved, error);
+    Description back;
+    check(decode_pack(bytes.data(), bytes.size(), back, error) && back.meshes[0].lods.size() == ball.lods.size()
+          && back.meshes[0].lods.back().indices == ball.lods.back().indices && back.meshes[0].lods[0].error == ball.lods[0].error
+          && back.nodes[3].lod_bias == 37, "the package keeps the LODs and lod_bias");
+}
+
+// A two-bone arm as a .glb: the tip bends 90 degrees around Z over one second ("Bend").
+std::vector<uint8_t> armGlb(){
+    std::vector<uint8_t> bin;
+    auto floats = [&](std::initializer_list<float> values){
+        for(float v : values){ uint8_t b[4]; std::memcpy(b, &v, 4); bin.insert(bin.end(), b, b + 4); }
+    };
+    floats({-0.2f, 0, 0, 0.2f, 0, 0, 0, 0.5f, 0, -0.2f, 1, 0, 0.2f, 1, 0, 0, 1.5f, 0});
+    for(int v = 0; v < 6; ++v) bin.insert(bin.end(), {uint8_t(v < 3 ? 0 : 1), 0, 0, 0});
+    for(int v = 0; v < 6; ++v) floats({1, 0, 0, 0});
+    floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
+    floats({1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1});
+    floats({0, 1});
+    floats({0, 0, 0, 1, 0, 0, std::sin(Pi / 4), std::cos(Pi / 4)});
+    std::string json = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],)"
+        R"("nodes":[{"name":"Body","mesh":0,"skin":0},{"name":"Root","children":[2]},{"name":"Tip","translation":[0,1,0]}],)"
+        R"("meshes":[{"name":"Arm","primitives":[{"attributes":{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}]}],)"
+        R"("skins":[{"joints":[1,2],"inverseBindMatrices":3}],)"
+        R"("animations":[{"name":"Bend","channels":[{"sampler":0,"target":{"node":2,"path":"rotation"}}],"samplers":[{"input":4,"output":5}]}],)"
+        R"("buffers":[{"byteLength":360}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":72},{"buffer":0,"byteOffset":72,"byteLength":24},)"
+        R"({"buffer":0,"byteOffset":96,"byteLength":96},{"buffer":0,"byteOffset":192,"byteLength":128},{"buffer":0,"byteOffset":320,"byteLength":8},)"
+        R"({"buffer":0,"byteOffset":328,"byteLength":32}],"accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"},)"
+        R"({"bufferView":1,"componentType":5121,"count":6,"type":"VEC4"},{"bufferView":2,"componentType":5126,"count":6,"type":"VEC4"},)"
+        R"({"bufferView":3,"componentType":5126,"count":2,"type":"MAT4"},{"bufferView":4,"componentType":5126,"count":2,"type":"SCALAR"},)"
+        R"({"bufferView":5,"componentType":5126,"count":2,"type":"VEC4"}]})";
+
+    while(json.size() % 4) json += ' ';
+
+    std::vector<uint8_t> glb{'g', 'l', 'T', 'F'};
+    auto u32 = [&](uint32_t v){ for(int i = 0; i < 4; ++i) glb.push_back(uint8_t(v >> (8 * i))); };
+    u32(2); u32(uint32_t(12 + 8 + json.size() + 8 + bin.size()));
+    u32(uint32_t(json.size())); u32(0x4E4F534A); glb.insert(glb.end(), json.begin(), json.end());
+    u32(uint32_t(bin.size())); u32(0x004E4942); glb.insert(glb.end(), bin.begin(), bin.end());
+    return glb;
+}
+
+void gltfTests(){
+    std::string error;
+    GltfModel model;
+    GltfImportOptions options;
+    options.generate_lods = false;
+    check(importGltf(armGlb(), nullptr, options, model, error) && model.parts.size() == 2 && model.skeletons.size() == 1
+          && model.skeletons[0].bones.size() == 2 && model.skeletons[0].clips.size() == 1 && model.skeletons[0].clips[0].name == "Bend"
+          && model.skeletons[0].bones[1].parent == 0, "a skinned glTF imports as a skeleton, its clip and one part per bone");
+    const GltfPart& tip = model.parts[1];
+    check(tip.bone == 1 && tip.mesh.vertices.size() == 3 && std::abs(tip.mesh.vertices[2].position.y - 0.5f) < 1e-4f,
+          "rigid skinning: a part's vertices are in its bone's space");
+    check(!importGltf({'{', '}'}, nullptr, options, model, error), "a file that is not glTF 2.0 is refused");
+
+    //the scene the editor makes of it: Skeleton3D > BoneAttachment3D > MeshInstance3D, and a player with its library
+    importGltf(armGlb(), nullptr, options, model, error);
+    Description d = scene();
+    for(auto& part : model.parts){ part.mesh.path = "res://arm.glb#" + part.name; d.meshes.push_back(part.mesh); }
+    model.skeletons[0].path = "res://arm.glb#skin0";
+    d.skeletons.push_back(model.skeletons[0]);
+    auto skeleton = node(10, 0, NodeType::Skeleton3D, "Skeleton3D");
+    skeleton.extras().skeleton = 0;
+    d.nodes.push_back(skeleton);
+    const int skeletonIndex = int(d.nodes.size()) - 1;
+    for(int b = 0; b < 2; ++b){
+        auto attachment = node(uint32_t(11 + b * 2), skeletonIndex, NodeType::BoneAttachment3D, b ? "Tip" : "Root");
+        attachment.extras().bone_name = b ? "Tip" : "Root";
+        if(b) attachment.position = {0, 1, 0};
+        d.nodes.push_back(attachment);
+        auto mesh = node(uint32_t(12 + b * 2), int(d.nodes.size()) - 1, NodeType::MeshInstance3D, "Part");
+        mesh.shape = Shape::Mesh; mesh.mesh = b;
+        d.nodes.push_back(mesh);
+    }
+    auto player = node(20, 0, NodeType::AnimationPlayer, "AnimationPlayer");
+    player.extras().library = "res://arm.glb#skin0";
+    player.extras().animation = "Bend";
+    d.nodes.push_back(player);
+    d.nodes[0].script = 0;
+    d.scripts.push_back({"res://watch.jet", "extends Node3D\nvar t := 0.0\nfunc _process(delta):\n\tt += delta\n"
+        "\tif t > 0.45 and t < 0.55:\n\t\tprint(\"tip \", round($Skeleton3D/Tip.rotation_degrees.z), \" \", round($Skeleton3D/Tip.global_position.y))\n"
+        "\t\tprint(\"clips \", $AnimationPlayer.get_animation_list())\n", {}});
+    Runtime r;
+    std::vector<ScriptDiagnostic> diagnostics;
+    check(r.load(d, error) && r.start(diagnostics), "a scene with a skeleton loads");
+    if(!error.empty()) std::cerr << error << "\n";
+    for(int i = 0; i < 30; ++i) r.update(1.0f / 60);
+    const auto log = r.take_log();
+    bool bent = false, listed = false;
+
+    //halfway through, a frame or two behind _process
+    for(const auto& line : log){
+        float angle = 0, height = 0;
+
+        if(std::sscanf(line.text.c_str(), "tip %f %f", &angle, &height) == 2) bent = bent || (angle > 35 && angle <= 46 && height == 1);
+
+        listed = listed || line.text.find("Bend") != std::string::npos;
+    }
+
+    check(bent, "the imported clip bends the tip bone (about 45 degrees halfway)");
+    check(listed, "the player lists the imported clips");
+
+    const auto bytes = encode_pack(d, error);
+    Description back;
+    check(decode_pack(bytes.data(), bytes.size(), back, error) && back.skeletons.size() == 1 && back.skeletons[0].clips[0].channels.size() == 1
+          && back.skeletons[0].bones[1].name == "Tip" && back.nodes[size_t(skeletonIndex) + 3].more().bone_name == "Tip"
+          && back.nodes.back().more().library == "res://arm.glb#skin0" && bytes[4] == 22, "the package (v22) keeps skeletons, clips and bone names");
+
+    //the editor sets each imported clip's loop; then a crossfade between two clips of the skeleton
+    SkeletalClip rest, hold;
+    rest.name = "Rest"; rest.length = 1;
+    rest.channels.push_back({1, 1, false, {0}, {0, 0, 0, 1}});
+    hold.name = "Hold"; hold.length = 1;
+    hold.channels.push_back({1, 1, false, {0}, {0, 0, std::sin(Pi / 4), std::cos(Pi / 4)}});
+    d.skeletons[0].clips.push_back(rest);
+    d.skeletons[0].clips.push_back(hold);
+    Animation once;
+    once.name = "Bend"; once.length = 1; once.loop = 0; once.skeleton = 0; once.clip = 0;
+    d.nodes.back().extras().playerAnimations = {once};
+    d.scripts[0].source = "extends Node3D\nvar t := 0.0\nfunc _process(delta):\n\tt += delta\n"
+        "\tif t >= 1.2 and t - delta < 1.2:\n"
+        "\t\tprint(\"ended \", $AnimationPlayer.is_playing(), \" \", round($Skeleton3D/Tip.rotation_degrees.z))\n\t\t$AnimationPlayer.play(\"Rest\")\n"
+        "\tif t >= 1.5 and t - delta < 1.5:\n\t\t$AnimationPlayer.play(\"Hold\", 0.4)\n"
+        "\tif t >= 1.7 and t - delta < 1.7:\n\t\tprint(\"fading \", round($Skeleton3D/Tip.rotation_degrees.z))\n"
+        "\tif t >= 2.0 and t - delta < 2.0:\n\t\tprint(\"held \", round($Skeleton3D/Tip.rotation_degrees.z))\n";
+    const auto clipBytes = encode_pack(d, error);
+    check(decode_pack(clipBytes.data(), clipBytes.size(), back, error) && back.nodes.back().more().playerAnimations.size() == 1
+          && back.nodes.back().more().playerAnimations[0].clip == 0 && back.nodes.back().more().playerAnimations[0].loop == 0,
+          "the package keeps an imported clip's loop");
+    Runtime clips;
+    check(clips.load_pack(clipBytes.data(), clipBytes.size(), error) && clips.start(diagnostics), "a scene with three clips loads");
+    simulate(clips, 2.1f);
+    bool ended = false, fading = false, held = false;
+
+    for(const auto& line : runLog(clips)){
+        float angle = 0;
+        ended = ended || line == "ended false 90.0";
+        fading = fading || (std::sscanf(line.c_str(), "fading %f", &angle) == 1 && angle > 35 && angle < 60);
+        held = held || line == "held 90.0";
+    }
+
+    check(ended, "an imported clip without loop stops at its end");
+    check(fading && held, "play(name, blend) crossfades the bones between clips");
+    //the Animation panel's preview poses the bones without playing
+    Runtime editor;
+    NodeDesc tipPose;
+    check(editor.load(d, error) && editor.preview_animation(20, "Hold", 0.5f) && editor.node_state(13, tipPose) && std::abs(tipPose.rotation.z - 90) < 0.5f,
+          "the editor previews an imported clip");
+    Description wrong = d;
+    wrong.nodes.back().extras().playerAnimations[0].clip = 7;
+    check(!clips.load(wrong, error), "an imported clip that is not in its skeleton is refused");
 }
 
 void blendTests(){
@@ -2517,8 +2815,11 @@ int main(int argc, char** argv){
     flareTests();
     postfxTests();
     blendTests();
+    specularTests();
     canvasTests();
     waterTests();
+    lodTests();
+    gltfTests();
     Runtime runtime;
     const Description base = scene();
     check(runtime.load(base, error), "valid scene loads");

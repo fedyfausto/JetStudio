@@ -32,7 +32,8 @@ namespace jetstudio{
                                     Label, TextureRect, ColorRect,
                                     StaticBody3D, CharacterBody3D, RigidBody3D, Area3D, CollisionShape3D, CPUParticles3D, Sprite3D, Control,
                                     Node2D, Sprite2D, AnimatedSprite2D, Camera2D,
-                                    StaticBody2D, CharacterBody2D, RigidBody2D, Area2D, CollisionShape2D, Timer, AnimationPlayer };
+                                    StaticBody2D, CharacterBody2D, RigidBody2D, Area2D, CollisionShape2D, Timer, AnimationPlayer,
+                                    Skeleton3D, BoneAttachment3D };
     // Godot's BoxShape3D, SphereShape3D, CapsuleShape3D; in 2D RectangleShape2D, CircleShape2D, CapsuleShape2D.
     enum class CollisionKind : uint8_t{ Box, Sphere, Capsule };
     // Primitives use Godot's default mesh sizes (BoxMesh 1 m, SphereMesh r 0.5...). Mesh is an imported model part.
@@ -99,7 +100,31 @@ namespace jetstudio{
         std::vector<MeshVertex> vertices;
         // triangles, counter-clockwise when seen from outside
         std::vector<uint16_t> indices;
+        // Godot's generated LODs: the same vertices with fewer triangles, coarser each time; error is how far
+        // the surface moved, in metres of the model
+        struct Lod{ std::vector<uint16_t> indices; float error = 0; };
+        std::vector<Lod> lods;
     };
+
+    // An imported glTF skin (Godot's Skeleton3D) and its animations, kept compact for the boards. Rest poses are local
+    // to the parent bone (a root bone: to the model); rotations are quaternions (x, y, z, w).
+    struct SkeletonBone{ std::string name; int16_t parent = -1; Vec3 position{}, scale{1, 1, 1}; Quat rotation{}; };
+    struct BoneChannel{
+        uint16_t bone = 0;
+        // 0 position, 1 rotation, 2 scale; step holds each key until the next (glTF STEP)
+        uint8_t kind = 0;
+        bool step = false;
+        // values: 3 floats per key (4 for rotations)
+        std::vector<float> times, values;
+    };
+    struct SkeletalClip{ std::string name; float length = 0; std::vector<BoneChannel> channels; };
+    struct SkeletonAsset{
+        // res://model.glb#skin0
+        std::string path;
+        std::vector<SkeletonBone> bones;
+        std::vector<SkeletalClip> clips;
+    };
+    constexpr size_t MaxSkeletons = 16, MaxBones = 128;
 
     struct ScriptOverride{ std::string name; jetscript::Value value; };
 
@@ -286,6 +311,8 @@ namespace jetstudio{
         // Godot's LOOP_NONE, LOOP_LINEAR, LOOP_PINGPONG
         uint8_t loop = 0;
         std::vector<AnimationTrack> tracks;
+        // an imported clip (no tracks): Description::skeletons[skeleton].clips[clip], added from the player's library
+        int16_t skeleton = -1, clip = -1;
     };
     constexpr size_t MaxAnimations = 64, MaxTracks = 128, MaxKeys = 4096;
 
@@ -304,6 +331,15 @@ namespace jetstudio{
         uint32_t light_color = 0xffffff;
         float energy = 1;
         bool lens_flare = false;
+        // MeshInstance3D Plane: Godot's PlaneMesh subdivide_width and subdivide_depth
+        uint8_t subdivide[2] = {0, 0};
+        // Water: the mirror line goes through this world point on the water (an island's centre), before water_far_edge
+        bool water_at_point = false;
+        Vec3 water_point{};
+        // Skeleton3D: index in Description::skeletons. BoneAttachment3D: Godot's bone_name, and its index in the parent's
+        // skeleton once loaded. AnimationPlayer: the model whose imported animations it plays (res://model.glb#skin0)
+        int16_t skeleton = -1, bone = -1;
+        std::string bone_name, library;
         // WorldEnvironment
         uint32_t background = 0x161c28, ambient = 0x4e586e;
         Background background_mode = Background::Color;
@@ -380,6 +416,10 @@ namespace jetstudio{
         // just started: keys at its first instant fire too
         bool playerFresh = false;
         float playerSpeed = 1;
+        // Godot's playback_default_blend_time, and a crossfade from playerPrevious (still advancing) over blendTotal seconds
+        float default_blend = 0;
+        int16_t playerPrevious = -1;
+        float previousTime = 0, blendLeft = 0, blendTotal = 0;
     };
 
     // ints stay ints; vectors and colours go per component
@@ -423,6 +463,8 @@ namespace jetstudio{
             // fade is Godot's VISIBILITY_RANGE_FADE_SELF
             uint16_t visibility_begin = 0, visibility_begin_margin = 0, visibility_end = 0, visibility_end_margin = 0;
             bool visibility_fade = false;
+            // GeometryInstance3D lod_bias in tenths: higher keeps the detailed mesh farther away
+            uint8_t lod_bias = 10;
             // Sprite3D, as in Godot: frame `frame` of an hframes × vframes sheet, `pixel_size` metres per texel.
             uint16_t hframes = 1, vframes = 1, frame = 0;
             bool flip_h = false, flip_v = false;
@@ -516,6 +558,7 @@ namespace jetstudio{
         std::vector<ScriptFile> scripts;
         std::vector<TextureAsset> textures;
         std::vector<MeshAsset> meshes;
+        std::vector<SkeletonAsset> skeletons;
     };
     bool validate(const Description&, std::string& error);
     uint16_t rgb565(uint32_t rgb);
@@ -617,6 +660,9 @@ namespace jetstudio{
             void set_editor_canvas(bool enabled, float zoom = 1, Vec3 origin = {});
             // node id or -1
             int pick(int x, int y);
+            // Godot's Snap Object to Floor (editor): how far the node, with its children, must move along Y for its lowest point
+            // to rest on the meshes below it; false when there is nothing under it.
+            bool floor_drop(uint32_t id, float& drop) const;
             // bit i = Description::actions[i]
             void set_input(uint32_t pressed);
             // Deferred to the end of the frame, like Godot. False if the package lacks the scene.
@@ -709,6 +755,8 @@ namespace jetstudio{
                 // winding reversed to emulate front-face culling
                 bool flipped = false;
                 std::vector<Renderer::Object::Vertex> baseVertices;
+                // Jet's lodMeshes of an imported model: each one draws a shared reduced copy with this node's material
+                std::vector<std::unique_ptr<Renderer::Object>> lodHeads;
                 Applied applied;
                 // pose last pushed to the Jet object
                 Transform syncedWorld;
@@ -749,6 +797,13 @@ namespace jetstudio{
             void switchScene();
             const std::vector<NodeDesc>* nodesOf(std::string_view path, std::vector<SceneConnection>* connections = nullptr);
             void startAutoloads();
+            // imported glTF animations: the library's clips join an AnimationPlayer's, and pose its skeletons
+            void addLibrary(Live& player);
+            // a BoneAttachment3D finds its bone by name in the parent Skeleton3D
+            void bindBone(Live& n);
+            // `from` (at fromTime) blends into `clip` by weight 0..1 during a crossfade
+            void poseSkeletons(const Live& player, const Animation& clip, float time, const Animation* from = nullptr, float fromTime = 0,
+                               float weight = 1);
             void updateTransforms(bool sync = true);
             // Physics (physics.cpp)
             void physicsTick(float dt);
@@ -808,11 +863,12 @@ namespace jetstudio{
             void startTweener(Tweener& tw);
             void applyTweener(Tweener& tw, float progress);
             void killTweens(bool keepAutoloads);
-            bool playPlayer(Live& n, std::string_view name, float speed, bool from_end);
+            // blend: crossfade seconds from what is playing, -1 for the player's default
+            bool playPlayer(Live& n, std::string_view name, float speed, bool from_end, float blend = -1);
             void stopPlayer(Live& n, bool keepState);
             void seekPlayer(Live& n, float time, bool update);
             void advancePlayer(Live& n, float dt);
-            void applyPlayer(const Live& n, const Animation& a, float time);
+            void applyPlayer(const Live& n, const Animation& a, float time, const Animation* from = nullptr, float fromTime = 0, float weight = 1);
             void fireMethodKeys(const Live& n, const Animation& a, float from, float to);
             int animationTarget(const Live& player, const std::string& path) const;
             // Queued while walking nodes_ and run after it: scripts may add and free nodes.
@@ -834,6 +890,8 @@ namespace jetstudio{
             void reserveTriangleQueues();
             void bake(Live&, Vec3 scale);
             void share(Live&, Vec3 scale);
+            // per frame: the LOD each imported model draws, from its error on the screen
+            void selectLods();
             void applyCamera();
             void applyEnvironment();
             void applyMaterial(Live&);
@@ -863,7 +921,8 @@ namespace jetstudio{
             // Jet's per-frame triangle queues, sized once per scene
             bool queuesReserved_ = false;
             // Baked meshes shared by nodes with the same mesh, scale and UVs; a copy lives while some node draws it.
-            std::map<std::array<int32_t, 11>, std::weak_ptr<const Renderer::Object>> sharedMeshes_;
+            // the last field is the LOD level (0 = the full mesh)
+            std::map<std::array<int32_t, 12>, std::weak_ptr<const Renderer::Object>> sharedMeshes_;
             // what shared copies point at: every node draws them with its own material
             Renderer::Material sharedMaterial_;
             std::vector<std::unique_ptr<Renderer::Texture>> textures_;
@@ -875,6 +934,8 @@ namespace jetstudio{
             // the editor's Display Wireframe
             bool wireframe_ = false;
             const uint16_t* reflect_ = nullptr;
+            // the PC's last frame without the 2D nodes, for Water (FIELD_BUFFERS off)
+            std::vector<uint16_t> previousFrame_;
             Renderer::Scene scene_;
             Renderer::Scene::RasterExecutor executor_ = nullptr;
             std::unique_ptr<physics::World> physics_;

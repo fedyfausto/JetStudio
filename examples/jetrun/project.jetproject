@@ -1,88 +1,88 @@
 {
-	"name": "JetRun",
-	"main_scene": "res://main.jetscene",
-	"target": "device",
-	"profile": "debug",
-	"boot_splash": true,
 	"autoload": [],
+	"boot_splash": true,
 	"hardware": {
 		"board": "nano_esp32",
 		"display": "ili9341_240x320",
 		"orientation": "landscape",
 		"pins": {
-			"backlight": -1.0,
-			"cs": 21.0,
-			"dc": 9.0,
-			"mosi": 38.0,
-			"reset": 12.0,
-			"sck": 48.0
+			"backlight": 17,
+			"cs": 13,
+			"dc": 14,
+			"mosi": 38,
+			"reset": 12,
+			"sck": 48
 		},
-		"spi_hz": 40000000.0
+		"spi_hz": 40000000
 	},
 	"input_map": [
 		{
-			"name": "ui_left",
 			"keys": [
 				"Left",
 				"A"
 			],
+			"name": "ui_left",
 			"pin": -1
 		},
 		{
-			"name": "ui_right",
 			"keys": [
 				"Right",
 				"D"
 			],
+			"name": "ui_right",
 			"pin": -1
 		},
 		{
-			"name": "ui_up",
 			"keys": [
 				"Up",
 				"W"
 			],
+			"name": "ui_up",
 			"pin": -1
 		},
 		{
-			"name": "ui_down",
 			"keys": [
 				"Down",
 				"S"
 			],
+			"name": "ui_down",
 			"pin": -1
 		},
 		{
-			"name": "ui_accept",
 			"keys": [
 				"Space",
 				"Enter"
 			],
+			"name": "ui_accept",
 			"pin": -1
 		},
 		{
-			"name": "ui_cancel",
 			"keys": [
 				"Escape",
 				"Backspace"
 			],
+			"name": "ui_cancel",
 			"pin": -1
 		},
 		{
-			"name": "steer_left",
 			"keys": [
 				"Left",
 				"A"
 			],
+			"name": "steer_left",
 			"pin": 18
 		},
 		{
-			"name": "steer_right",
 			"keys": [
 				"Right",
 				"D"
 			],
+			"name": "steer_right",
 			"pin": 10
 		}
-	]
+	],
+	"main_scene": "res://main.jetscene",
+	"name": "JetRun",
+	"profile": "debug",
+	"target": "device"
 }

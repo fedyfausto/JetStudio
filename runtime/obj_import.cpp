@@ -1,4 +1,5 @@
 #include "obj_import.hpp"
+#include "meshoptimizer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -262,7 +263,100 @@ namespace jetstudio{
             p.name = name;
         }
 
+        if(options.reduce < 100) for(auto& p : parts) reduceMesh(p.mesh, std::max<uint32_t>(options.reduce, 5));
+
+        if(options.generate_lods) for(auto& p : parts) generateLods(p.mesh);
+
         return true;
+    }
+
+    // meshoptimizer's simplifier keeps the shape and the texture seams. A model made of many separate pieces (decorations)
+    // stops shrinking early: then seams may be crossed, and only if that is not enough the smallest pieces are dropped.
+    // Its sloppy simplifier is not used: it merges pieces and their texture coordinates, so colours come out wrong.
+    void reduceMesh(MeshAsset& mesh, uint32_t percent){
+        const size_t target = std::max<size_t>(3, mesh.indices.size() * percent / 100 / 3 * 3);
+
+        if(target >= mesh.indices.size()) return;
+
+        const size_t count = mesh.vertices.size();
+        std::vector<float> positions(count * 3), attributes(count * 5);
+
+        for(size_t i = 0; i < count; ++i){
+            const auto& v = mesh.vertices[i];
+            positions[i * 3] = v.position.x; positions[i * 3 + 1] = v.position.y; positions[i * 3 + 2] = v.position.z;
+            const float a[5] = {v.normal.x, v.normal.y, v.normal.z, v.u, v.v};
+            std::copy(a, a + 5, &attributes[i * 5]);
+        }
+
+        const float weights[5] = {0.5f, 0.5f, 0.5f, 1, 1};
+        const std::vector<unsigned> source(mesh.indices.begin(), mesh.indices.end());
+        std::vector<unsigned> kept(source.size());
+        float error = 0;
+        size_t got = source.size();
+
+        for(unsigned options : {0u, unsigned(meshopt_SimplifyPermissive), unsigned(meshopt_SimplifyPermissive | meshopt_SimplifyPrune)}){
+            got = meshopt_simplifyWithAttributes(kept.data(), source.data(), source.size(), positions.data(), count, sizeof(float) * 3,
+                attributes.data(), sizeof(float) * 5, weights, 5, nullptr, target, 1, options, &error);
+
+            if(got <= target + target / 10) break;
+        }
+
+        if(got < 3) return;
+
+        //only the vertices the triangles still use
+        std::vector<int32_t> remap(count, -1);
+        std::vector<MeshVertex> vertices;
+        std::vector<uint16_t> indices;
+
+        for(size_t i = 0; i < got; ++i){
+            if(remap[kept[i]] < 0){
+                remap[kept[i]] = int32_t(vertices.size());
+                vertices.push_back(mesh.vertices[kept[i]]);
+            }
+
+            indices.push_back(uint16_t(remap[kept[i]]));
+        }
+
+        mesh.vertices = std::move(vertices);
+        mesh.indices = std::move(indices);
+    }
+
+    void generateLods(MeshAsset& mesh){
+        mesh.lods.clear();
+        const size_t count = mesh.vertices.size();
+
+        if(mesh.indices.size() < 3 * 64) return;
+
+        //normals and UVs weigh in, so seams and shading stay where they are
+        std::vector<float> positions(count * 3), attributes(count * 5);
+
+        for(size_t i = 0; i < count; ++i){
+            const auto& v = mesh.vertices[i];
+            positions[i * 3] = v.position.x; positions[i * 3 + 1] = v.position.y; positions[i * 3 + 2] = v.position.z;
+            const float a[5] = {v.normal.x, v.normal.y, v.normal.z, v.u, v.v};
+            std::copy(a, a + 5, &attributes[i * 5]);
+        }
+
+        const float weights[5] = {0.5f, 0.5f, 0.5f, 1, 1};
+        const float extent = meshopt_simplifyScale(positions.data(), count, sizeof(float) * 3);
+        const std::vector<unsigned> source(mesh.indices.begin(), mesh.indices.end());
+        std::vector<unsigned> target(source.size());
+        size_t previous = source.size();
+
+        for(size_t want = source.size() / 2; mesh.lods.size() < 3; want /= 2){
+            float error = 0;
+            const size_t got = meshopt_simplifyWithAttributes(target.data(), source.data(), source.size(), positions.data(), count,
+                sizeof(float) * 3, attributes.data(), sizeof(float) * 5, weights, 5, nullptr, want / 3 * 3, 0.25f, 0, &error);
+
+            //it stopped shrinking: the error would be too large for less
+            if(got < 3 * 8 || got > previous * 3 / 4) break;
+
+            MeshAsset::Lod lod;
+            lod.indices.assign(target.begin(), target.begin() + std::ptrdiff_t(got));
+            lod.error = error * extent;
+            mesh.lods.push_back(std::move(lod));
+            previous = got;
+        }
     }
 
 }
