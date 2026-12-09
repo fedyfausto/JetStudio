@@ -35,6 +35,9 @@ namespace jetstudio{
             bool isTween(jetscript::ObjectId id) const;
             jetscript::Status tweenCall(jetscript::ObjectId, int method, const jetscript::Value* args, int count,
                                          jetscript::Value& result, std::string& error);
+            // TileMapLayer methods of the node at this index
+            jetscript::Status tileCall(int index, int method, const jetscript::Value* args, int count, jetscript::Value& result,
+                                        std::string& error);
             Runtime* runtime_;
             std::vector<std::string> autoloadNames_;
     };

@@ -776,6 +776,14 @@ namespace jetscript{
 
                 return fail(ctx, "No constructor of \"Vector2\" matches the given arguments (expected (), (Vector2) or (x, y)).");
             }
+            // Godot's Vector2i is a Vector2 here with whole components, truncated towards zero as GDScript does.
+            bool bf_vector2i(BuiltinCtx& ctx, const Value* a, int n, Value& out){
+                if(!bf_vector2(ctx, a, n, out)) return false;
+
+                const Vector2 v = out.asVector2();
+                out = Value(vec2(std::isfinite(v.x) ? std::trunc(v.x) : 0, std::isfinite(v.y) ? std::trunc(v.y) : 0));
+                return true;
+            }
             bool bf_color(BuiltinCtx& ctx, const Value* a, int n, Value& out){
                 if((n == 1 || n == 2) && a[0].type() == Type::Color){
                     if(n == 2 && !isNum(a[1])) return utilTypeError(ctx, "Color", 1, a[1], "float");
@@ -934,6 +942,7 @@ namespace jetscript{
                 {"assert", 1, 2, T_NIL, 0, bf_assert},
                 {"Vector3", 0, 3, T_VEC, kPure, bf_vector3},
                 {"Vector2", 0, 2, T_VEC2, kPure, bf_vector2},
+                {"Vector2i", 0, 2, T_VEC2, kPure, bf_vector2i},
                 {"Color", 1, 4, T_COL, kPure, bf_color},
                 {"Array", 0, 1, T_ARR, 0, bf_array},
                 {"Dictionary", 0, 1, T_DICT, 0, bf_dictionary},
@@ -2177,7 +2186,7 @@ namespace jetscript{
             variant = false;
             static const struct { const char* n; Type t; } names[] = {
                 {"bool", Type::Bool},     {"int", Type::Int},         {"float", Type::Float},
-                {"String", Type::String}, {"Vector3", Type::Vector3}, {"Vector2", Type::Vector2}, {"Color", Type::Color},
+                {"String", Type::String}, {"Vector3", Type::Vector3}, {"Vector2", Type::Vector2}, {"Vector2i", Type::Vector2}, {"Color", Type::Color},
                 {"Array", Type::Array},   {"Dictionary", Type::Dictionary}, {"Object", Type::Object},
                 {"Callable", Type::Callable}, {"Signal", Type::Signal},
             };

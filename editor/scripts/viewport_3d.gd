@@ -35,6 +35,8 @@ var meshBounds: Callable
 var controlRect: Callable
 # Callable(resPath) -> Vector2i: a texture's size after import.
 var textureSize: Callable
+# The TileMap panel: while it paints, the 2D view's clicks paint the selected TileMapLayer (tilemap_panel.gd).
+var tileEditor: Object
 var root: Dictionary = {}
 var selected := 0
 var playing := false
@@ -158,6 +160,7 @@ func _ready():
 	area.mouse_exited.connect(func():
 		_hoverAxis = -1
 		_hover2D = {}
+		if tileEditor != null: tileEditor.viewportExited()
 		overlay.queue_redraw())
 	frame.add_child(area)
 	var background := ColorRect.new()
@@ -249,6 +252,17 @@ func setMode2D(on: bool):
 func canvasToArea(point: Vector2) -> Vector2:
 	var rect := _imageRect()
 	return rect.position + (point - canvas_origin) * canvas_zoom * (rect.size.x / W)
+
+
+# canvasToArea() as a transform, for drawing in canvas (or a node's) coordinates.
+func canvasToAreaTransform() -> Transform2D:
+	var rect := _imageRect()
+	var k := canvas_zoom * rect.size.x / W
+	return Transform2D(0.0, Vector2(k, k), 0.0, rect.position - canvas_origin * k)
+
+
+func _tilePainting() -> bool:
+	return mode_2d and not playing and tileEditor != null and tileEditor.painting()
 
 
 func areaToCanvas(point: Vector2) -> Vector2:
@@ -1102,6 +1116,15 @@ func _mouseMotion(event: InputEventMouseMotion):
 
 # Godot's 2D editor: middle or right button (or Alt+left) pans, the wheel zooms where the cursor is, left selects and drags.
 func _input2D(event: InputEvent):
+	#the TileMap panel's tools take the left and right buttons (and their keys); the middle button still pans
+	if _tilePainting():
+		if event is InputEventMouseButton: area.grab_focus()
+
+		if tileEditor.viewportInput(self, event):
+			overlay.queue_redraw()
+			area.accept_event()
+			return
+
 	if event is InputEventMouseButton:
 		area.grab_focus()
 		var pan: bool = event.button_index in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT] or (event.button_index == MOUSE_BUTTON_LEFT and event.alt_pressed)
@@ -1191,6 +1214,11 @@ func _drawOverlay2D(rect: Rect2):
 			var center: Vector2 = t.origin + Vector2(float(offset[0]), float(offset[1]))
 			_drawCanvasRect(Rect2(center - size * 0.5, size), Color(Style.ACCENT if int(node.id) == selected else Color(0.5, 0.75, 1.0), 0.8), 1.0)
 
+	#painting tiles: the TileMap panel's grid and preview instead of the selection's gizmos, as in Godot
+	if _tilePainting():
+		tileEditor.drawOverlay(self, overlay)
+		return
+
 	var node := Document.find(root, selected) if selected > 0 else {}
 
 	if node.is_empty(): return
@@ -1227,7 +1255,7 @@ func _drawOverlay2D(rect: Rect2):
 # Godot's 2D gizmos for the selected node, in view coordinates. Shape and resize handles come first, so they win.
 func _handles2D() -> Array:
 	var out := []
-	var node := Document.find(root, selected) if selected > 0 and not playing and mode_2d else {}
+	var node := Document.find(root, selected) if selected > 0 and not playing and mode_2d and not _tilePainting() else {}
 
 	if node.is_empty(): return out
 

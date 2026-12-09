@@ -35,6 +35,7 @@ MeshItem Vector2 Font StaticBody3D CharacterBody3D RigidBody3D Area3D CollisionS
 CapsuleShape3D CollisionObject3D PhysicsBody3D GeometryInstance3D Sprite3D AnimatedSprite3D Node2D Sprite2D AnimatedSprite2D Camera2D
 StaticBody2D CharacterBody2D RigidBody2D Area2D CollisionShape2D CollisionObject2D PhysicsBody2D RectangleShape2D CircleShape2D CapsuleShape2D
 Timer Slot Signals AnimationPlayer Skeleton3D BoneAttachment3D PackedScene Animation Key KeyValue KeyCall PlayBackwards PlayStart PlayStartBackwards Loop PingPongLoop AutoPlay InterpLinear InterpRaw
+TileMapLayer Line Rectangle Bucket ColorPick Eraser MirrorX MirrorY RotateLeft RotateRight ZoomLess ZoomMore
 """.split()
 
 
@@ -152,6 +153,9 @@ def main():
 
     for name in sorted(set(ICONS)):
         svg = GODOT / "editor/icons" / f"{name}.svg"
+
+        #icons of our own, for classes this Godot checkout has no icon for
+        if not svg.exists(): svg = source / "icons" / f"{name}.svg"
 
         if not svg.exists():
             missing.append(name)

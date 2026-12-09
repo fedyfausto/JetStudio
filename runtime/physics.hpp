@@ -47,6 +47,9 @@ namespace jetstudio::physics{
         bool flat = false;
         // 2D: blocks only what comes from its up side (local -y)
         bool oneWay = false;
+        // TileMapLayer tiles: the rectangle's centre in the layer's space (the layer is both body and node)
+        Vec3 offset{};
+        bool tile = false;
         // relative to the body
         Transform local;
         // world transform of the last place()
