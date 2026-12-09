@@ -15,6 +15,7 @@ const SignalsDock := preload("res://scripts/signals_dock.gd")
 const ConnectDialog := preload("res://scripts/connect_dialog.gd")
 const NewSceneDialog := preload("res://scripts/new_scene_dialog.gd")
 const AnimationPanel := preload("res://scripts/animation_panel.gd")
+const TileMapPanel := preload("res://scripts/tilemap_panel.gd")
 const ProjectManager := preload("res://scripts/project_manager.gd")
 const SerialMonitor := preload("res://scripts/serial_monitor.gd")
 const ProjectSettingsDialog := preload("res://scripts/project_settings_dialog.gd")
@@ -66,6 +67,7 @@ var filesystem: FileSystemDock
 var inspector: Inspector
 var signals_dock: SignalsDock
 var animation_panel: AnimationPanel
+var tilemap_panel: TileMapPanel
 # the next upload shows the animation pose being edited again
 var _repose := false
 # Inspector | Node, as in Godot
@@ -519,6 +521,7 @@ func _buildUi():
 	bottomTabs.add_tab("Debugger")
 	bottomTabs.add_tab("Serial")
 	bottomTabs.add_tab("Animation")
+	bottomTabs.add_tab("Tiles")
 	#show every tab, the stats take the rest of the bar
 	bottomTabs.clip_tabs = false
 	bottomBar.add_child(bottomTabs)
@@ -559,15 +562,21 @@ func _buildUi():
 	animation_panel = AnimationPanel.new()
 	animation_panel.visible = false
 	bottomStack.add_child(animation_panel)
+	tilemap_panel = TileMapPanel.new()
+	tilemap_panel.visible = false
+	bottomStack.add_child(tilemap_panel)
 	bottomTabs.tab_changed.connect(func(i):
 		outputBox.visible = i == 0
 		debugger.visible = i == 1
 		serial_monitor.visible = i == 2
 		animation_panel.visible = i == 3
+		tilemap_panel.visible = i == 4
 		fitLayout()
-		#the Animation panel wants 300 points, but leaves the view at least half the column
-		var room := minf(300.0, centerSplit.size.y * 0.5)
-		if i == 3 and bottomCard.size.y < room: centerSplit.split_offset -= int(room - bottomCard.size.y)
+		#the Animation and TileMap panels want 300 points, but leave the view at least half the column
+		var room := minf(300.0 if i == 3 else 240.0, centerSplit.size.y * 0.5)
+		if i in [3, 4] and bottomCard.size.y < room: centerSplit.split_offset -= int(room - bottomCard.size.y)
+		if i == 4: tilemap_panel.refresh()
+		viewport.overlay.queue_redraw()
 		#key icons only show with the Animation tab
 		_refreshInspector()
 		if i == 2 and not serial_monitor.isConnectedToBoard(): serial_monitor.refreshPorts())
@@ -677,6 +686,15 @@ func _buildUi():
 			var player := Document.find(_rootNode(), id)
 			if not player.is_empty(): mutate.call(player))
 	animation_panel.sceneRoot = func(): return _rootNode() if current >= 0 else {}
+	tilemap_panel.apply = func(merge, final, mutate):
+		var id := tilemap_panel.layerId
+		_change(merge, final, func():
+			var layer := Document.find(_rootNode(), id)
+			if not layer.is_empty(): mutate.call(layer))
+	tilemap_panel.sceneRoot = func(): return _rootNode() if current >= 0 else {}
+	tilemap_panel.textureImage = _textureImage
+	tilemap_panel.cells_changed.connect(func(): viewport.overlay.queue_redraw())
+	viewport.tileEditor = tilemap_panel
 	animation_panel.animatable = _animatableProperties
 	animation_panel.importedClips = _libraryClips
 	animation_panel.preview_requested.connect(func(id, name, at):
@@ -1240,6 +1258,7 @@ func _switchTab(index: int):
 	sceneTabs.current_tab = index
 	_switching = false
 	animation_panel.edit(0)
+	tilemap_panel.edit(0)
 
 	if tabs[index].view.is_empty(): viewport.resetView()
 	else: viewport.loadState(tabs[index].view)
@@ -2215,6 +2234,8 @@ func _refreshAll():
 	scene_dock.rebuild(tab.doc.root, tab.selected, playing)
 	animation_panel.read_only = playing
 	animation_panel.refresh()
+	tilemap_panel.read_only = playing
+	_syncTilePanel()
 	_refreshInspector()
 	viewport.setScene(tab.doc.root, tab.selected, playing)
 	var names := []
@@ -2236,6 +2257,17 @@ func _refreshAll():
 	_refreshTitle()
 	_updateControls()
 	needsRender = true
+
+
+# As in Godot, selecting a TileMapLayer (or adding one) opens the TileMap panel; another node leaves it empty.
+func _syncTilePanel():
+	var tab := _tab()
+	var node := Document.find(tab.doc.root, tab.selected)
+	var id := int(node.id) if str(node.get("type", "")) == "TileMapLayer" else 0
+	var opened := id > 0 and id != tilemap_panel.layerId
+	tilemap_panel.edit(id)
+
+	if opened and bottomTabs.current_tab != 4: bottomTabs.current_tab = 4
 
 
 func _refreshInspector():
@@ -2274,10 +2306,13 @@ func _select(id: int):
 
 	_tab().selected = id
 
-	if str(Document.find(_rootNode(), id).get("type", "")) == "AnimationPlayer":
+	var type := str(Document.find(_rootNode(), id).get("type", ""))
+
+	if type == "AnimationPlayer":
 		animation_panel.edit(id)
 		bottomTabs.current_tab = 3
 
+	_syncTilePanel()
 	scene_dock.select(id)
 	_refreshInspector()
 	viewport.setScene(_rootNode(), id, playing)
@@ -2336,6 +2371,8 @@ func _change(mergeKey: String, final: bool, mutate: Callable, structural: bool =
 	else:
 		var node := Document.find(tab.doc.root, tab.selected)
 		inspector.refreshValues(node)
+		#a new tile set image or tile size
+		if tilemap_panel.visible: tilemap_panel.refresh()
 		viewport.setScene(tab.doc.root, tab.selected, playing)
 		_refreshTitle()
 
@@ -2734,7 +2771,7 @@ func _fileDropped(id: int, path: String):
 				n.background_mode = "Panorama"
 			, true)
 			_status("Panorama %s set." % path.get_file())
-		"TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D":
+		"TextureRect", "Sprite3D", "Sprite2D", "AnimatedSprite2D", "TileMapLayer":
 			_change("", true, func(): Document.find(_rootNode(), id).texture = path, true)
 			_status("Texture %s applied to %s." % [path.get_file(), node.name])
 		_:
@@ -3474,7 +3511,14 @@ func _scenePack(path: String) -> PackedByteArray:
 		return PackedByteArray()
 
 	var assets := _allAssets(doc, others)
-	_packTextures = assets.textures.keys()
+	#a smaller tile set image would no longer line up with its Tile Size: the size plan leaves them alone
+	var tileSets := {}
+
+	for scene in [doc] + others.values():
+		Document.walk(scene.get("root", {}), func(n, _p, _d):
+			if str(n.get("type", "")) == "TileMapLayer": tileSets[str(n.get("texture", ""))] = true)
+
+	_packTextures = assets.textures.keys().filter(func(path): return not tileSets.has(path))
 
 	if splash: assets.textures[BOOT_SPLASH_LOGO] = {"image": _bootSplashLogo(), "palette": "Auto"}
 
@@ -4082,7 +4126,7 @@ func _runSmoke():
 	var packPath := _rootDir().path_join(".cache/tests/smoke.jetpack")
 	_check(_exportTo(packPath), "export .jetpack")
 	var bytes := FileAccess.get_file_as_bytes(packPath)
-	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 22]), "package header JETP v22")
+	_check(bytes.size() > 100 and bytes.slice(0, 5) == PackedByteArray([74, 69, 84, 80, 23]), "package header JETP v23")
 	#Visibility Range comes from GeometryInstance3D, as in Godot; Fog is on the WorldEnvironment
 	var inherited := []
 
@@ -4225,6 +4269,68 @@ func _runSmoke():
 	_check(panel.size == [80.0, 72.0] and panel.position == [1.0, 0.0], "Control resize handles and arrow-key nudging")
 	_deleteNode(panelId)
 	viewport._setTool(viewport.Tool.MOVE)
+	#TileMapLayer: the TileMap panel paints in the 2D view, marks colliding tiles, and bodies stand on them
+	var tiles := Image.create(32, 16, false, Image.FORMAT_RGB8)
+	tiles.fill_rect(Rect2i(0, 0, 16, 16), Color.RED)
+	tiles.fill_rect(Rect2i(16, 0, 16, 16), Color.GREEN)
+	tiles.save_png(project.toAbs("res://tiles.png"))
+	_addNode("TileMapLayer", int(_rootNode().id))
+	var layerId: int = _tab().selected
+	_propertyEdited("texture", "res://tiles.png", true)
+	_propertyEdited("position", [100.0, 150.0], true)
+	_check(bottomTabs.current_tab == 4 and tilemap_panel.layerId == layerId and tilemap_panel.painting() and tilemap_panel._columns() == 2,
+		"selecting a TileMapLayer opens the TileMap panel with its tile set")
+	var cellAt := func(cell: Vector2i) -> Vector2: return viewport.canvasToArea(Vector2(100, 150) + Vector2(cell) * 16.0 + Vector2(8, 8))
+	var mouse := func(button: int, pressed: bool, at: Vector2):
+		var e := InputEventMouseButton.new()
+		e.button_index = button
+		e.pressed = pressed
+		e.position = at
+		viewport._input2D(e)
+	var move := func(at: Vector2):
+		var e := InputEventMouseMotion.new()
+		e.position = at
+		viewport._input2D(e)
+	tilemap_panel.selection = Rect2i(1, 0, 1, 1)
+	tilemap_panel.setTool(tilemap_panel.Tool.PAINT)
+	mouse.call(MOUSE_BUTTON_LEFT, true, cellAt.call(Vector2i(0, 0)))
+	move.call(cellAt.call(Vector2i(5, 0)))
+	mouse.call(MOUSE_BUTTON_LEFT, false, cellAt.call(Vector2i(5, 0)))
+	var painted := Document.decodeTiles(Document.find(_rootNode(), layerId))
+	_check(painted.size() == 6 and painted.get(Vector2i(0, 0)) == 1 and painted.get(Vector2i(5, 0)) == 1, "a Paint drag fills every cell it crosses")
+	mouse.call(MOUSE_BUTTON_RIGHT, true, cellAt.call(Vector2i(5, 0)))
+	mouse.call(MOUSE_BUTTON_RIGHT, false, cellAt.call(Vector2i(5, 0)))
+	_check(Document.decodeTiles(Document.find(_rootNode(), layerId)).size() == 5, "right click erases a cell")
+	_undo()
+	_check(Document.decodeTiles(Document.find(_rootNode(), layerId)).size() == 6, "a paint stroke is one undo step")
+	tilemap_panel._tabs.current_tab = 1
+	tilemap_panel.collisionBrush = 1
+	var atlasTile := func(pressed: bool):
+		var e := InputEventMouseButton.new()
+		e.button_index = MOUSE_BUTTON_LEFT
+		e.pressed = pressed
+		e.position = tilemap_panel._atlasOrigin() + Vector2(1.5, 0.5) * 16.0 * tilemap_panel._zoom
+		tilemap_panel._atlasInput(e)
+	atlasTile.call(true)
+	atlasTile.call(false)
+	_check(str(Document.find(_rootNode(), layerId).tile_collision) == "01" and not tilemap_panel.painting(), "the TileSet tab marks a tile solid")
+	tilemap_panel._tabs.current_tab = 0
+	_addNode("RigidBody2D", int(_rootNode().id))
+	var crateId: int = _tab().selected
+	_check(bottomTabs.current_tab == 4 and tilemap_panel.layerId == 0 and not tilemap_panel.painting(), "another node leaves the TileMap panel empty")
+	_propertyEdited("position", [140.0, 100.0], true)
+	_addNode("CollisionShape2D", crateId)
+	_propertyEdited("shape", "Circle", true)
+	_play(true)
+
+	for i in 40: _process(0.05)
+
+	var crate: Dictionary = bridge.node_state(crateId)
+	_stop()
+	_check(not crate.is_empty() and absf(crate.position.y - 140.0) < 1.5, "a RigidBody2D lands on the solid tiles of a TileMapLayer")
+	_deleteNode(crateId)
+	_deleteNode(layerId)
+	bottomTabs.current_tab = 0
 	_setScreen(Screen.VIEW_3D)
 	var shape_type := str(Document.find(_rootNode(), groundId).type)
 	_changeType(groundId, "Area2D")
@@ -4747,5 +4853,5 @@ func _runSmoke():
 		get_tree().quit(1)
 		return
 
-	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, glTF import and skeletal animation, serial monitor, wireframe view")
+	print("PASS: Godot UI -> GDExtension -> runtime -> Jet; nodes, undo, hierarchy, scripts, play/stop, errors, save, export, 2D, physics, 2D physics, 2D view, 2D gizmos, new scene roots, Change Type, Timer, signals, Signals dock connections, Animation panel, TileMap panel, particles, Input Map, scenes, autoloads, boot splash, OBJ import, glTF import and skeletal animation, serial monitor, wireframe view")
 	get_tree().quit()

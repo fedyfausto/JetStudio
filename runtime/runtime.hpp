@@ -33,7 +33,7 @@ namespace jetstudio{
                                     StaticBody3D, CharacterBody3D, RigidBody3D, Area3D, CollisionShape3D, CPUParticles3D, Sprite3D, Control,
                                     Node2D, Sprite2D, AnimatedSprite2D, Camera2D,
                                     StaticBody2D, CharacterBody2D, RigidBody2D, Area2D, CollisionShape2D, Timer, AnimationPlayer,
-                                    Skeleton3D, BoneAttachment3D };
+                                    Skeleton3D, BoneAttachment3D, TileMapLayer };
     // Godot's BoxShape3D, SphereShape3D, CapsuleShape3D; in 2D RectangleShape2D, CircleShape2D, CapsuleShape2D.
     enum class CollisionKind : uint8_t{ Box, Sphere, Capsule };
     // Primitives use Godot's default mesh sizes (BoxMesh 1 m, SphereMesh r 0.5...). Mesh is an imported model part.
@@ -85,6 +85,19 @@ namespace jetstudio{
     bool is_control(NodeType);
     // Node2D and the 2D nodes that extend it: drawn over the 3D scene, under the Controls, in canvas pixels.
     bool isNode2d(NodeType);
+
+    // TileMapLayer cells (Godot's TileMapLayer with its TileSet folded in): an atlas tile index in the low bits, plus
+    // Godot's alternative-tile transform flags (TileSetAtlasSource.TRANSFORM_FLIP_H, _FLIP_V, _TRANSPOSE) above it.
+    constexpr uint16_t EmptyCell = 0xffff, TileIndexMask = 0x0fff, TileFlipH = 0x1000, TileFlipV = 0x2000, TileTranspose = 0x4000;
+    constexpr uint16_t TileFlags = TileFlipH | TileFlipV | TileTranspose;
+    // a layer's grid: at most 4096 cells on a side and 65536 cells (128 KB); map coordinates are 16-bit
+    constexpr int MaxTileSide = 4096, MaxTileCells = 65536, MinMapCoord = -32768, MaxMapCoord = 32767;
+    // A tile's collision in the layer's TileSet physics layer: none, the whole cell, or a one-way platform on its top.
+    enum class TileCollision : uint8_t{ None, Solid, OneWay };
+    // The cells shared between a layer and the overlay of the frame being sent: edits copy them first.
+    using TileCells = std::vector<uint16_t>;
+    // The cell of a grid at map coordinates, or EmptyCell outside it.
+    uint16_t tileCellAt(const TileCells* cells, int originX, int originY, int width, int height, int x, int y);
     // One animation of an AnimatedSprite2D (NodeExtras::animations): frames first..last of its sprite sheet.
     struct SpriteAnimation{ std::string name; int first = 0, last = 0; float fps = 5; bool loop = true; };
     // False when the text is malformed or a frame is past frames.
@@ -158,7 +171,13 @@ namespace jetstudio{
         int64_t u0 = 0, v0 = 0;
         // lens flare element (type DirectionalLight3D, a disc of diameter w added to the image): a ring instead
         bool ring = false;
+        // TileMapLayer (always affine, u/v in the layer's pixels from its grid's top-left corner): frameW/frameH is the
+        // tile size, the grid has cellsW x cellsH cells, atlasColumns tiles per row of the texture
+        std::shared_ptr<const TileCells> cells;
+        uint16_t cellsW = 0, cellsH = 0, atlasColumns = 0;
     };
+    // Whether a drawn item covers a screen pixel: inside its rectangle, and for a TileMapLayer on a tile.
+    bool overlayCovers(const OverlayItem& item, int x, int y);
     // swapped: the row holds big-endian pixels, as sent to the panel.
     void composeOverlayRow(const std::vector<OverlayItem>& items, uint16_t* row, int y, int width, bool swapped);
 
@@ -420,6 +439,26 @@ namespace jetstudio{
         float default_blend = 0;
         int16_t playerPrevious = -1;
         float previousTime = 0, blendLeft = 0, blendTotal = 0;
+        // TileMapLayer: NodeDesc::texture is its TileSet's atlas, tile_size its tiles in texels. The cells are a grid of
+        // cellsW x cellsH starting at map coordinates (cellsX, cellsY), row by row (null: no cells).
+        uint16_t tile_size[2] = {16, 16};
+        int16_t cellsX = 0, cellsY = 0;
+        uint16_t cellsW = 0, cellsH = 0;
+        std::shared_ptr<const TileCells> cells;
+        // per atlas tile (index y * columns + x), TileCollision values; missing ones have none
+        std::vector<uint8_t> tileCollision;
+        // Godot's collision_enabled: the tiles with collision make the layer a static 2D body (collision_layer/_mask)
+        bool collision_enabled = true;
+        // The layer's cell at map coordinates.
+        uint16_t cellAt(int x, int y) const{ return tileCellAt(cells.get(), cellsX, cellsY, cellsW, cellsH, x, y); }
+        // Sets a cell, growing the grid when needed (false past the limits). Copies the cells if a frame still uses them.
+        bool setCell(int x, int y, uint16_t value);
+        // Shrinks the grid to the cells in use.
+        void trimCells();
+        TileCollision collisionOf(uint16_t cell) const{
+            const size_t tile = cell & TileIndexMask;
+            return cell == EmptyCell || tile >= tileCollision.size() ? TileCollision::None : TileCollision(tileCollision[tile]);
+        }
     };
 
     // ints stay ints; vectors and colours go per component
@@ -815,6 +854,8 @@ namespace jetstudio{
             void aimWaterReflections();
             void drawWireframe();
             void physicsBegin();
+            // a TileMapLayer's colliding tiles as static rectangles
+            void addTileShapes(int32_t index);
             void physicsStep(float dt);
             void updateAreas();
             void moveBody(int index, const Transform& world, bool rotated = true);

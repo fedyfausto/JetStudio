@@ -135,6 +135,109 @@ namespace{
         return toValue(v);
     }
 
+    // Standard base64 (padding optional); false on any other character.
+    bool fromBase64(const String& text, std::vector<uint8_t>& out){
+        const std::string in = utf8(text);
+        uint32_t buffer = 0;
+        int bits = 0;
+        out.clear();
+        out.reserve(in.size() * 3 / 4);
+
+        for(char ch : in){
+            int v;
+
+            if(ch >= 'A' && ch <= 'Z') v = ch - 'A';
+            else if(ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+            else if(ch >= '0' && ch <= '9') v = ch - '0' + 52;
+            else if(ch == '+') v = 62;
+            else if(ch == '/') v = 63;
+            else if(ch == '=' || ch == '\n' || ch == '\r') continue;
+            else return false;
+
+            buffer = buffer << 6 | uint32_t(v);
+            bits += 6;
+
+            if(bits >= 8){
+                bits -= 8;
+                out.push_back(uint8_t(buffer >> bits));
+            }
+        }
+
+        return true;
+    }
+
+    // A TileMapLayer's tiles as the scene stores them: tile_size [w, h]; tile_map_data, base64 of 6-byte little-endian records
+    // (int16 x, int16 y, uint16 cell: atlas tile index | TRANSFORM_FLIP_H / _FLIP_V / _TRANSPOSE); tile_collision, one
+    // digit per atlas tile (0 none, 1 solid, 2 one-way).
+    bool readTiles(const Dictionary& node, jetstudio::NodeExtras& e){
+        jetstudio::Vec3 size{16, 16, 0};
+
+        if(!vec(node, "tile_size", size) || size.x < 1 || size.y < 1 || size.x > jetstudio::MaxTextureSide || size.y > jetstudio::MaxTextureSide)
+            return false;
+
+        e.tile_size[0] = uint16_t(size.x);
+        e.tile_size[1] = uint16_t(size.y);
+        const Variant data = node.get("tile_map_data", "");
+        std::vector<uint8_t> bytes;
+
+        if(data.get_type() != Variant::STRING || !fromBase64(data, bytes) || bytes.size() % 6) return false;
+
+        struct Cell{ int x, y; uint16_t value; };
+        std::vector<Cell> cells;
+        int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+
+        for(size_t i = 0; i + 6 <= bytes.size(); i += 6){
+            const Cell c{int(int16_t(bytes[i] | bytes[i + 1] << 8)), int(int16_t(bytes[i + 2] | bytes[i + 3] << 8)),
+                         uint16_t(bytes[i + 4] | bytes[i + 5] << 8)};
+
+            if(c.value == jetstudio::EmptyCell) continue;
+
+            if(c.value & 0x8000) return false;
+
+            if(cells.empty()){ x0 = x1 = c.x; y0 = y1 = c.y; }
+
+            x0 = std::min(x0, c.x); x1 = std::max(x1, c.x); y0 = std::min(y0, c.y); y1 = std::max(y1, c.y);
+            cells.push_back(c);
+        }
+
+        if(!cells.empty()){
+            const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+
+            if(w > jetstudio::MaxTileSide || h > jetstudio::MaxTileSide || w * h > jetstudio::MaxTileCells) return false;
+
+            auto grid = std::make_shared<jetstudio::TileCells>(size_t(w) * size_t(h), jetstudio::EmptyCell);
+
+            for(const auto& c : cells) (*grid)[size_t(c.y - y0) * size_t(w) + size_t(c.x - x0)] = c.value;
+
+            e.cells = std::move(grid);
+            e.cellsX = int16_t(x0);
+            e.cellsY = int16_t(y0);
+            e.cellsW = uint16_t(w);
+            e.cellsH = uint16_t(h);
+        }
+
+        const Variant collision = node.get("tile_collision", "");
+
+        if(collision.get_type() != Variant::STRING) return false;
+
+        const std::string kinds = utf8(collision);
+
+        if(kinds.size() > size_t(jetstudio::TileIndexMask) + 1) return false;
+
+        e.tileCollision.clear();
+
+        for(char k : kinds){
+            if(k < '0' || k > '2') return false;
+
+            e.tileCollision.push_back(uint8_t(k - '0'));
+        }
+
+        //trailing tiles without collision need no entry
+        while(!e.tileCollision.empty() && e.tileCollision.back() == 0) e.tileCollision.pop_back();
+
+        return flag(node, "collision_enabled", e.collision_enabled);
+    }
+
     bool readAnimations(const Array& list, std::vector<jetstudio::Animation>& out){
         for(int i = 0; i < list.size(); ++i){
             if(list[i].get_type() != Variant::DICTIONARY) return false;
@@ -470,7 +573,7 @@ namespace{
                                                    "RigidBody3D", "Area3D", "CollisionShape3D", "CPUParticles3D", "Sprite3D", "Control",
                                                    "Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D",
                                                    "RigidBody2D", "Area2D", "CollisionShape2D", "Timer", "AnimationPlayer",
-                                                   "Skeleton3D", "BoneAttachment3D"})){
+                                                   "Skeleton3D", "BoneAttachment3D", "TileMapLayer"})){
                     error = "Unsupported node type: " + String(node["type"]); return false;
                 }
 
@@ -643,8 +746,12 @@ namespace{
                 if(n.type == NodeType::MeshInstance3D) n.texture = textureIndex(node.get("albedo_texture", ""));
 
                 if(n.type == NodeType::TextureRect || n.type == NodeType::Sprite3D || n.type == NodeType::Sprite2D
-                    || n.type == NodeType::AnimatedSprite2D)
+                    || n.type == NodeType::AnimatedSprite2D || n.type == NodeType::TileMapLayer)
                     n.texture = textureIndex(node.get("texture", ""));
+
+                if(n.type == NodeType::TileMapLayer && !readTiles(node, n.extras())){
+                    error = "Invalid tiles in TileMapLayer " + String(node["name"]) + "."; return false;
+                }
 
                 if(n.type == NodeType::WorldEnvironment) n.extras().sky_texture = textureIndex(node.get("sky_texture", ""));
 

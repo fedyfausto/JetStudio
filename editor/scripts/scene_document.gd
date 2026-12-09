@@ -3,14 +3,14 @@ extends RefCounted
 
 const VERSION := 2
 const TYPES := ["Node", "Node3D", "MeshInstance3D", "Sprite3D", "Camera3D", "DirectionalLight3D", "WorldEnvironment",
-	"Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D", "CollisionShape2D", "Control", "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "CollisionShape3D",
+	"Node2D", "Sprite2D", "AnimatedSprite2D", "Camera2D", "TileMapLayer", "StaticBody2D", "CharacterBody2D", "RigidBody2D", "Area2D", "CollisionShape2D", "Control", "Label", "TextureRect", "ColorRect", "StaticBody3D", "CharacterBody3D", "RigidBody3D", "Area3D", "CollisionShape3D",
 	"CPUParticles3D", "Timer", "AnimationPlayer", "Skeleton3D", "BoneAttachment3D"]
 const BASE := {"Node": "", "Node3D": "Node", "GeometryInstance3D": "Node3D", "MeshInstance3D": "GeometryInstance3D", "Camera3D": "Node3D",
 	"DirectionalLight3D": "Node3D", "WorldEnvironment": "Node", "Control": "Node", "Label": "Control",
 	"TextureRect": "Control", "ColorRect": "Control", "CollisionObject3D": "Node3D", "PhysicsBody3D": "CollisionObject3D",
 	"StaticBody3D": "PhysicsBody3D", "CharacterBody3D": "PhysicsBody3D", "RigidBody3D": "PhysicsBody3D",
 	"Area3D": "CollisionObject3D", "CollisionShape3D": "Node3D", "CPUParticles3D": "Node3D", "Sprite3D": "GeometryInstance3D",
-	"Node2D": "Node", "Sprite2D": "Node2D", "AnimatedSprite2D": "Node2D", "Camera2D": "Node2D",
+	"Node2D": "Node", "Sprite2D": "Node2D", "AnimatedSprite2D": "Node2D", "Camera2D": "Node2D", "TileMapLayer": "Node2D",
 	"CollisionObject2D": "Node2D", "PhysicsBody2D": "CollisionObject2D", "StaticBody2D": "PhysicsBody2D",
 	"CharacterBody2D": "PhysicsBody2D", "RigidBody2D": "PhysicsBody2D", "Area2D": "CollisionObject2D", "CollisionShape2D": "Node2D",
 	"Timer": "Node", "AnimationPlayer": "Node", "Skeleton3D": "Node3D", "BoneAttachment3D": "Node3D"}
@@ -31,6 +31,7 @@ const DESCRIPTIONS := {
 	"Node2D": "2D object with a position in canvas pixels (y down), a rotation and a scale. Base of the 2D game nodes; drawn over the 3D scene, under the Controls.",
 	"Sprite2D": "A PNG or one frame of a sprite sheet in the 2D world. z_index and the tree decide what is in front.",
 	"AnimatedSprite2D": "A sprite sheet with named animations (frame ranges and speed): play(\"run\") from scripts, or autoplay.",
+	"TileMapLayer": "A grid of tiles from a tile set image (levels, backgrounds), as in Godot: paint them in the Tiles panel at the bottom. Tiles marked in its TileSet tab collide like a StaticBody2D. Stack several layers for backgrounds and foregrounds.",
 	"Camera2D": "Moves the 2D view: its position is shown at the screen centre, zoom scales. Without one, the canvas origin is the top-left corner.",
 	"CollisionObject2D": "Base of 2D bodies and areas: child collision shapes, layer and mask.",
 	"PhysicsBody2D": "Base of the 2D physics bodies that collide with each other.",
@@ -449,6 +450,21 @@ const PROPERTIES := {
 			"tooltip": "Jet's mirroring: a flipped copy is added on the right, so a symmetric image is stored in half (less memory)."},
 		{"key": "mirror_v", "label": "Mirror V", "type": "bool", "default": false, "group": "Offset",
 			"tooltip": "Jet's mirroring: a flipped copy is added below, so a symmetric image is stored in half (less memory)."},
+	],
+	"TileMapLayer": [
+		{"key": "texture", "label": "Tile Set", "type": "texture", "default": "", "group": "Tile Set",
+			"tooltip": "The tile set image (Godot's TileSet atlas): tiles of Tile Size, left to right and top to bottom.\nTransparent pixels are not drawn."},
+		{"key": "tile_size", "label": "Tile Size", "type": "vector2", "default": [16.0, 16.0], "step": 1.0, "min": 1.0, "max": 1024.0,
+			"suffix": "px", "group": "Tile Set", "tooltip": "Size of one tile in the image and of one cell of the layer."},
+		{"key": "collision_enabled", "label": "Collision Enabled", "type": "bool", "default": true, "group": "Physics",
+			"tooltip": "The tiles with collision (set them in the TileSet tab of the Tiles panel) are a static body:\nCharacterBody2D and RigidBody2D stand on them."},
+		{"key": "collision_layer", "label": "Layer", "type": "int", "default": 1, "min": 0, "max": 2147483647, "group": "Physics",
+			"tooltip": "Collision layers of the tiles (bits: 1 = layer 1, 2 = layer 2, 4 = layer 3)."},
+		{"key": "collision_mask", "label": "Mask", "type": "int", "default": 1, "min": 0, "max": 2147483647, "group": "Physics",
+			"tooltip": "Layers the tiles detect (same bits as Layer)."},
+		#edited in the TileMap panel: base64 cells, and one digit per atlas tile (0 none, 1 solid, 2 one-way)
+		{"key": "tile_map_data", "type": "string", "default": "", "hidden": true},
+		{"key": "tile_collision", "type": "string", "default": "", "hidden": true},
 	],
 	"Camera2D": [
 		{"key": "enabled", "type": "bool", "default": true, "tooltip": "The first enabled Camera2D in the tree is the current one."},
@@ -1087,7 +1103,7 @@ static func fits(prop: Dictionary, value: Variant) -> bool:
 		"float", "int", "color": return value is float or value is int
 		"bool": return value is bool
 		"enum": return value is String and value in prop.get("options", [])
-		"text", "texture", "model", "part": return value is String
+		"text", "texture", "model", "part", "string": return value is String
 
 	return true
 
@@ -1109,3 +1125,61 @@ static func changeType(node: Dictionary, newType: String):
 		if not node.has(key): node[key] = fresh[key]
 
 	node.type = newType
+
+
+# TileMapLayer cells, as Godot's alternative tiles: the atlas tile index in the low 12 bits, TRANSFORM_FLIP_H, _FLIP_V and
+# _TRANSPOSE above. tile_map_data is base64 of 6-byte little-endian records: int16 x, int16 y, uint16 cell.
+const TILE_FLIP_H := 0x1000
+const TILE_FLIP_V := 0x2000
+const TILE_TRANSPOSE := 0x4000
+const TILE_INDEX := 0x0fff
+const TILE_COLLISION := ["None", "Solid", "One Way"]
+
+
+# {Vector2i: cell} of a TileMapLayer.
+static func decodeTiles(node: Dictionary) -> Dictionary:
+	var out := {}
+	var text := str(node.get("tile_map_data", ""))
+
+	if text.is_empty(): return out
+
+	var bytes := Marshalls.base64_to_raw(text)
+
+	for i in range(0, bytes.size() - 5, 6):
+		out[Vector2i(bytes.decode_s16(i), bytes.decode_s16(i + 2))] = bytes.decode_u16(i + 4)
+
+	return out
+
+
+static func encodeTiles(cells: Dictionary) -> String:
+	if cells.is_empty(): return ""
+
+	var bytes := PackedByteArray()
+	bytes.resize(cells.size() * 6)
+	var i := 0
+	#row by row, so the same cells always give the same text
+	var keys := cells.keys()
+	keys.sort_custom(func(a: Vector2i, b: Vector2i): return a.y < b.y or (a.y == b.y and a.x < b.x))
+
+	for at in keys:
+		bytes.encode_s16(i, at.x)
+		bytes.encode_s16(i + 2, at.y)
+		bytes.encode_u16(i + 4, int(cells[at]))
+		i += 6
+
+	return Marshalls.raw_to_base64(bytes)
+
+
+# A tile's collision (0 none, 1 solid, 2 one-way) in the layer's tile_collision text.
+static func tileCollision(node: Dictionary, tile: int) -> int:
+	var text := str(node.get("tile_collision", ""))
+	return int(text[tile]) if tile >= 0 and tile < text.length() and text[tile] in ["1", "2"] else 0
+
+
+static func withTileCollision(node: Dictionary, tile: int, kind: int) -> String:
+	var text := str(node.get("tile_collision", ""))
+
+	while text.length() <= tile: text += "0"
+
+	text = text.substr(0, tile) + str(kind) + text.substr(tile + 1)
+	return text.rstrip("0")

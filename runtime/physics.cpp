@@ -272,7 +272,9 @@ namespace jetstudio{
 
         if(world.built){
             for(auto& shape : world.shapes){
-                const Transform& at = nodes_[size_t(shape.node)].world;
+                Transform at = nodes_[size_t(shape.node)].world;
+
+                if(shape.tile) at.origin = at.xform(shape.offset);
 
                 if(at == shape.placed) continue;
 
@@ -313,7 +315,77 @@ namespace jetstudio{
             world.shapes.push_back(shape);
         }
 
+        for(int32_t body : collisionObjects_)
+            if(nodes_[size_t(body)].d.type == NodeType::TileMapLayer) addTileShapes(body);
+
         world.built = world.valid = true;
+    }
+
+    // A layer's colliding tiles as few rectangles: runs along each row, then runs of the same columns stacked into one
+    // (fewer shapes to test, and no seams for a body to catch on). One-way tiles stay one row high: platforms.
+    void Runtime::addTileShapes(int32_t index){
+        const Live& n = nodes_[size_t(index)];
+        const NodeExtras& e = n.d.more();
+
+        if(n.freed || !n.inTree || !e.collision_enabled || !e.cells || !e.cellsW) return;
+
+        struct Run{ int x0, x1, y0, y1; TileCollision kind; bool open; };
+        std::vector<Run> runs, done;
+        const float tw = e.tile_size[0], th = e.tile_size[1];
+
+        for(int y = 0; y <= e.cellsH; ++y){
+            std::vector<Run> row;
+
+            for(int x = 0; y < e.cellsH && x < e.cellsW;){
+                const TileCollision kind = e.collisionOf((*e.cells)[size_t(y) * e.cellsW + size_t(x)]);
+                int end = x + 1;
+
+                if(kind == TileCollision::None){ x = end; continue; }
+
+                while(end < e.cellsW && e.collisionOf((*e.cells)[size_t(y) * e.cellsW + size_t(end)]) == kind) ++end;
+
+                row.push_back({x, end, y, y + 1, kind, true});
+                x = end;
+            }
+
+            //a solid run exactly below an open one of the same columns makes it taller
+            for(auto& open : runs){
+                auto below = std::find_if(row.begin(), row.end(), [&](const Run& r){
+                    return r.open && r.kind == TileCollision::Solid && open.kind == TileCollision::Solid && r.x0 == open.x0 && r.x1 == open.x1;
+                });
+
+                if(below != row.end()){
+                    open.y1 = below->y1;
+                    below->open = false;
+                } else {
+                    done.push_back(open);
+                    open.open = false;
+                }
+            }
+
+            runs.erase(std::remove_if(runs.begin(), runs.end(), [](const Run& r){ return !r.open; }), runs.end());
+
+            for(const auto& r : row) if(r.open) runs.push_back(r);
+        }
+
+        for(const auto& r : done){
+            physics::Shape shape;
+            shape.kind = CollisionKind::Box;
+            shape.size = {(r.x1 - r.x0) * tw, (r.y1 - r.y0) * th, 1};
+            shape.flat = true;
+            shape.oneWay = r.kind == TileCollision::OneWay;
+            shape.tile = true;
+            shape.offset = {(e.cellsX + (r.x0 + r.x1) * 0.5f) * tw, (e.cellsY + (r.y0 + r.y1) * 0.5f) * th, 0};
+            shape.body = shape.node = index;
+            shape.owner = NodeType::TileMapLayer;
+            shape.layer = e.collision_layer;
+            shape.mask = e.collision_mask;
+            Transform at = n.world;
+            at.origin = at.xform(shape.offset);
+            shape.local.origin = shape.offset;
+            physics::place(shape, at);
+            physics_->shapes.push_back(shape);
+        }
     }
 
     // Writes the new pose back to the authored transform. rotated = false leaves the Euler angles alone.

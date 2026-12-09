@@ -2476,7 +2476,7 @@ void canvasTests(){
     Description back;
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[1].mirror_h && back.nodes[1].mirror_v
           && back.nodes[1].blend_mode == CanvasBlend::Multiply && back.nodes[2].black_border && back.nodes[2].water_far_edge
-          && bytes[4] == 22, "the package keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
+          && bytes[4] == 23, "the package keeps blend modes, mirroring, Outside UV and Mirror at Far Edge");
 }
 
 void waterTests(){
@@ -2720,7 +2720,7 @@ void gltfTests(){
     Description back;
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.skeletons.size() == 1 && back.skeletons[0].clips[0].channels.size() == 1
           && back.skeletons[0].bones[1].name == "Tip" && back.nodes[size_t(skeletonIndex) + 3].more().bone_name == "Tip"
-          && back.nodes.back().more().library == "res://arm.glb#skin0" && bytes[4] == 22, "the package (v22) keeps skeletons, clips and bone names");
+          && back.nodes.back().more().library == "res://arm.glb#skin0" && bytes[4] == 23, "the package (v22) keeps skeletons, clips and bone names");
 
     //the editor sets each imported clip's loop; then a crossfade between two clips of the skeleton
     SkeletalClip rest, hold;
@@ -2794,6 +2794,188 @@ void blendTests(){
     check(decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[3].shading == Shading::Multiply, "the package keeps the blend shading");
 }
 
+
+// TileMapLayer: Godot's tile layer with its TileSet's atlas, drawn as one overlay item, colliding as a static 2D body.
+void tilemapTests(){
+    std::string error;
+    //a 4x2 atlas of 2x2 tiles: tile (0, 0) is red then green, tile (1, 0) is blue.
+    const uint32_t red = 0xff0000ff, green = 0xff00ff00, blue = 0xffff0000;
+    const std::vector<uint32_t> rgba = {red, green, blue, blue, red, green, blue, blue};
+    TextureAsset atlas;
+    check(makeTexture("res://tiles.png", 4, 2, reinterpret_cast<const uint8_t*>(rgba.data()), atlas, error), "tile atlas converts");
+    const uint16_t r565 = rgb565(0xff0000), g565 = rgb565(0x00ff00), b565 = rgb565(0x0000ff);
+    auto at = [](Runtime& r, int x, int y){ r.render(); return r.pixels()[size_t(y) * size_t(r.width()) + size_t(x)]; };
+
+    //cells (0, 0) = tile 0, (1, 0) = tile 1, (0, 1) = tile 0 flipped; scaled 10x at (10, 20): 20 px cells.
+    auto layerScene = [&](){
+        Description d;
+        d.nodes.push_back(node(1, -1, NodeType::Node2D, "World"));
+        auto layer = node(2, 0, NodeType::TileMapLayer, "Ground");
+        layer.texture = 0; layer.color = 0xffffff; layer.position = {10, 20, 0}; layer.scale = {10, 10, 1};
+        auto& e = layer.extras();
+        e.tile_size[0] = e.tile_size[1] = 2;
+        e.setCell(0, 0, 0);
+        e.setCell(1, 0, 1);
+        e.setCell(0, 1, 0 | TileFlipH);
+        d.nodes.push_back(layer);
+        d.textures.push_back(atlas);
+        return d;
+    };
+
+    {
+        Description d = layerScene();
+        check(d.nodes[1].more().cellsW == 2 && d.nodes[1].more().cellsH == 2 && d.nodes[1].more().cellAt(1, 1) == EmptyCell
+              && d.nodes[1].more().cellAt(0, 1) == TileFlipH, "set cells grow the layer's grid");
+        Runtime r;
+        check(r.load(d, error), "a TileMapLayer scene loads");
+        check(at(r, 15, 25) == r565 && at(r, 25, 25) == g565 && at(r, 35, 25) == b565 && at(r, 45, 35) == b565,
+              "TileMapLayer draws its atlas tiles cell by cell");
+        check(at(r, 15, 45) == g565 && at(r, 25, 45) == r565, "TRANSFORM_FLIP_H mirrors a tile in its cell");
+        check(at(r, 35, 45) != b565 && at(r, 5, 25) != r565, "empty cells and outside the grid draw nothing");
+        check(r.pick(15, 25) == 2 && r.pick(35, 45) != 2, "a TileMapLayer is picked on its tiles, not on its empty cells");
+
+        //a negative cell grows the grid up and left
+        Description grown = layerScene();
+        grown.nodes[1].extras().setCell(-1, -1, 1);
+        check(grown.nodes[1].more().cellsX == -1 && grown.nodes[1].more().cellsW == 3 && grown.nodes[1].more().cellAt(0, 0) == 0,
+              "a cell left of and above the grid keeps the others where they were");
+        Runtime g;
+        check(g.load(grown, error) && at(g, 5, 15) == b565 && at(g, 15, 25) == r565, "cells at negative coordinates draw left of the origin");
+        grown.nodes[1].extras().setCell(-1, -1, EmptyCell);
+        grown.nodes[1].extras().trimCells();
+        check(grown.nodes[1].more().cellsX == 0 && grown.nodes[1].more().cellsW == 2, "trimming drops the empty rows and columns");
+
+        Description bad = layerScene();
+        auto cells = std::make_shared<TileCells>(*bad.nodes[1].more().cells);
+        cells->pop_back();
+        bad.nodes[1].extras().cells = cells;
+        Runtime b;
+        check(!b.load(bad, error), "a TileMapLayer whose cells do not fill its grid is rejected");
+    }
+
+    //scripts: Godot's TileMapLayer API, Vector2i and TileSetAtlasSource's transform flags.
+    {
+        Description d = layerScene();
+        d.nodes[1].scale = {1, 1, 1};
+        d.scripts.push_back({"res://map.jet",
+            "extends TileMapLayer\n"
+            "func _ready():\n"
+            "\tprint(get_cell_source_id(Vector2i(0, 0)), \" \", get_cell_source_id(Vector2i(5, 5)), \" \", get_cell_atlas_coords(Vector2i(1, 0)))\n"
+            "\tprint(get_cell_alternative_tile(Vector2i(0, 1)) == TileSetAtlasSource.TRANSFORM_FLIP_H, \" \", get_used_cells().size())\n"
+            "\tset_cell(Vector2i(3, 2), 0, Vector2i(1, 0), TileSetAtlasSource.TRANSFORM_FLIP_V)\n"
+            "\tprint(get_cell_atlas_coords(Vector2i(3, 2)), \" \", get_used_cells_by_id(0, Vector2i(1, 0)).size())\n"
+            "\terase_cell(Vector2i(1, 0))\n"
+            "\tset_cell(Vector2i(0, 0))\n"
+            "\tprint(get_used_cells().size(), \" \", local_to_map(Vector2(5.5, -0.5)), \" \", map_to_local(Vector2i(2, 1)), \" \", tile_size)\n"
+            "\tvar c: Vector2i = Vector2i(2.7, -1.2)\n"
+            "\tprint(c, \" \", get_surrounding_cells(c)[0])\n"
+            "\tclear()\n"
+            "\tprint(get_used_cells().size())\n", {}});
+        d.nodes[1].script = 0;
+        Runtime r;
+        check(startScene(r, d), "a TileMapLayer script compiles and starts");
+        const auto log = runLog(r);
+        auto has = [&](const std::string& text){
+            if(std::find(log.begin(), log.end(), text) != log.end()) return true;
+
+            for(const auto& line : log) std::cerr << "  log: " << line << '\n';
+
+            return false;
+        };
+        check(has("0 -1 (1.0, 0.0)"), "get_cell_source_id() and get_cell_atlas_coords()");
+        check(has("true 3"), "get_cell_alternative_tile() and get_used_cells()");
+        check(has("(1.0, 0.0) 2"), "set_cell() grows the layer; get_used_cells_by_id()");
+        check(has("2 (2.0, -1.0) (5.0, 3.0) (2.0, 2.0)"), "erase_cell(), set_cell() without a tile, local_to_map(), map_to_local(), tile_size");
+        check(has("(2.0, -1.0) (3.0, -1.0)"), "Vector2i() truncates; get_surrounding_cells()");
+        check(has("0"), "clear() empties the layer");
+
+        Description wrong = layerScene();
+        wrong.scripts.push_back({"res://bad.jet", "extends TileMapLayer\nfunc _ready():\n\tset_cell(Vector2i(0, 0), 0, Vector2i(9, 0))\n", {}});
+        wrong.nodes[1].script = 0;
+        Runtime w;
+        startScene(w, wrong);
+        check(hasLog(w, "is not a tile of the TileSet", true), "set_cell() refuses atlas coordinates past the atlas");
+    }
+
+    //collision: solid tiles a CharacterBody2D walks on, one-way tiles it jumps through, and collision_enabled.
+    {
+        auto platformer = [&](TileCollision platform, bool enabled, float jump){
+            Description d;
+            d.nodes.push_back(node(1, -1, NodeType::Node2D, "World"));
+            //16 px tiles of a 32x16 atlas: tile 0 solid, tile 1 per `platform`; a floor at row 25 (y 400), a platform at row 19.
+            auto layer = node(2, 0, NodeType::TileMapLayer, "Level");
+            layer.texture = 0;
+            auto& e = layer.extras();
+            e.tile_size[0] = e.tile_size[1] = 16;
+            e.tileCollision = {uint8_t(TileCollision::Solid), uint8_t(platform)};
+            e.collision_enabled = enabled;
+
+            for(int x = -20; x < 40; ++x){
+                e.setCell(x, 25, 0);
+                e.setCell(x, 26, 0);
+            }
+
+            for(int x = -5; x < 5; ++x) e.setCell(x, 19, 1);
+
+            d.nodes.push_back(layer);
+            std::vector<uint32_t> pixels(32 * 16, 0xff808080);
+            TextureAsset t;
+            makeTexture("res://level.png", 32, 16, reinterpret_cast<const uint8_t*>(pixels.data()), t, error);
+            d.textures.push_back(t);
+            auto body = node(10, 0, NodeType::CharacterBody2D, "Player");
+            body.position = {0, 370, 0};
+            d.nodes.push_back(body);
+            auto capsule = node(11, 2, NodeType::CollisionShape2D, "Shape");
+            capsule.extras().collision = CollisionKind::Capsule; capsule.extras().radius = 10; capsule.extras().height = 30;
+            d.nodes.push_back(capsule);
+            d.scripts.push_back({"res://walker.jet",
+                "extends CharacterBody2D\n@export var jump := 0.0\n"
+                "func _ready():\n\tvelocity.y = -jump\n"
+                "func _physics_process(delta):\n\tvelocity.y += 980 * delta\n\tmove_and_slide()\n", {}});
+            d.nodes[2].script = 0;
+            d.nodes[2].overrides.push_back({"jump", jetscript::Value(double(jump))});
+            return d;
+        };
+
+        Runtime walk;
+        check(startScene(walk, platformer(TileCollision::Solid, true, 0)), "a tile level scene starts");
+        simulate(walk, 2);
+        check(std::abs(positionOf(walk, 10).y - 385) < 1, "a CharacterBody2D stands on solid tiles");
+
+        Runtime off;
+        startScene(off, platformer(TileCollision::Solid, false, 0));
+        simulate(off, 1);
+        check(positionOf(off, 10).y > 420, "collision_enabled off: the tiles do not collide");
+
+        //from the floor (feet at 400), a jump of 600 px/s peaks about 184 px up: past the platform at y 304-320.
+        Runtime oneWay;
+        startScene(oneWay, platformer(TileCollision::OneWay, true, 600));
+        simulate(oneWay, 0.3f);
+        const float rising = positionOf(oneWay, 10).y;
+        simulate(oneWay, 2);
+        check(rising < 300 && std::abs(positionOf(oneWay, 10).y - 289) < 1.5f, "one-way tiles: jumped through from below, landed on from above");
+
+        Runtime ceiling;
+        startScene(ceiling, platformer(TileCollision::Solid, true, 600));
+        simulate(ceiling, 0.3f);
+        check(positionOf(ceiling, 10).y > 330, "solid tiles stop a jump from below");
+    }
+
+    //the package keeps the cells, tile size and collision
+    {
+        Description d = layerScene();
+        d.nodes[1].extras().tileCollision = {1, 2};
+        d.nodes[1].extras().collision_enabled = false;
+        auto bytes = encode_pack(d, error);
+        Description back;
+        check(!bytes.empty() && decode_pack(bytes.data(), bytes.size(), back, error) && back.nodes[1].type == NodeType::TileMapLayer,
+              "a TileMapLayer exports");
+        const NodeExtras& e = back.nodes[1].more();
+        check(e.tile_size[0] == 2 && e.cellsW == 2 && e.cellsH == 2 && e.cellAt(1, 0) == 1 && e.cellAt(0, 1) == TileFlipH
+              && e.tileCollision == std::vector<uint8_t>{1, 2} && !e.collision_enabled && bytes[4] == 23, "the package (v23) keeps the tiles");
+    }
+}
+
 int main(int argc, char** argv){
     std::string error;
     bytecodeTests();
@@ -2820,6 +3002,7 @@ int main(int argc, char** argv){
     waterTests();
     lodTests();
     gltfTests();
+    tilemapTests();
     Runtime runtime;
     const Description base = scene();
     check(runtime.load(base, error), "valid scene loads");
@@ -3094,5 +3277,5 @@ int main(int argc, char** argv){
     }
 
     if(failures){ std::cerr << failures << " runtime test(s) failed\n"; return 1; }
-    std::cout << "PASS: hierarchy, Godot transforms, validation, picking, scripts, input, queue_free, errors, bytecode, textures, materials, sky, OBJ import, quantization, Quad/Torus, reflections, 2D nodes, draw order, resolution, physics, particles, input map, scenes, autoloads, Sprite3D, plain Control, slim nodes, RAM estimate, instantiate, 2D nodes, 2D physics, signals, Timer, scene connections, tweens, AnimationPlayer, fog, visibility range, palette cycling, lens flare, post-processing, pack v19\n";
+    std::cout << "PASS: hierarchy, Godot transforms, validation, picking, scripts, input, queue_free, errors, bytecode, textures, materials, sky, OBJ import, quantization, Quad/Torus, reflections, 2D nodes, draw order, resolution, physics, particles, input map, scenes, autoloads, Sprite3D, plain Control, slim nodes, RAM estimate, instantiate, 2D nodes, 2D physics, signals, Timer, scene connections, tweens, AnimationPlayer, fog, visibility range, palette cycling, lens flare, post-processing, pack v19, tile layers\n";
 }

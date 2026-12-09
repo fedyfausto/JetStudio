@@ -98,6 +98,7 @@ otherwise make the Wayland driver terminate. The interface scale is changed from
 | <img src="editor/icons/Node2D.png" width="16" height="16" alt=""> `Node2D` | 2D position (canvas pixels, y down), rotation, scale and `z_index`; children follow it; blend mode Mix, Add, Subtract or Multiply (Godot's CanvasItemMaterial, on Controls too) |
 | <img src="editor/icons/Sprite2D.png" width="16" height="16" alt=""> `Sprite2D` | a PNG or one frame of a sprite sheet in the 2D world: `centered`, `offset`, flips, Jet's mirroring (a symmetric image stored in half), `modulate`; rotated and scaled at full resolution |
 | <img src="editor/icons/AnimatedSprite2D.png" width="16" height="16" alt=""> `AnimatedSprite2D` | a sprite sheet with named animations (`idle 0-3 8, run 4-9 12`): `play()`, `stop()`, autoplay |
+| <img src="editor/icons/TileMapLayer.png" width="16" height="16" alt=""> `TileMapLayer` | Godot 4's tile layer: a grid of tiles from a tile set image, painted in the **Tiles** bottom panel (Paint, Line, Rect, Bucket, Picker, Eraser; flips and rotation); tiles marked Solid or One Way collide; `set_cell()`, `get_cell_atlas_coords()`, `local_to_map()` |
 | <img src="editor/icons/Camera2D.png" width="16" height="16" alt=""> `Camera2D` | moves the 2D view (its position at the screen centre), `offset`, `zoom` |
 | <img src="editor/icons/StaticBody2D.png" width="16" height="16" alt=""> `StaticBody2D` | collides and does not move on its own (scripts can move it: moving platforms) |
 | <img src="editor/icons/CharacterBody2D.png" width="16" height="16" alt=""> `CharacterBody2D` | character moved by the script with `move_and_slide()` |
@@ -332,7 +333,11 @@ Godot's 2D gizmos: **Q** select, **W** move (X/Y arrows lock an axis, so does Sh
 (drag the ring or the node around its origin), **S** scale (X/Y handles, the centre square or the node
 for both; Shift keeps the ratio). ColorRect and TextureRect have resize handles, CollisionShape2D
 handles for its size, radius and height; sprites show their rotated frame. **Y** (or holding Ctrl)
-snaps to 8 px, 15° and 10%; arrow keys nudge by 1 px (Shift: 8). Moves follow rotated and scaled
+snaps to 8 px, 15° and 10%; arrow keys nudge by 1 px (Shift: 8). Selecting a **TileMapLayer** opens the
+**Tiles** panel, as Godot's TileMap panel: pick a tile (or drag a pattern) from the tile set and paint it in
+the 2D view with **D** paint, **L** line, **R** rect, **B** bucket, **P** picker, **E** eraser (right click
+erases); **C**/**V** flip, **X** transposes, **Z**/Shift+Z rotate. Its **TileSet** tab marks the tiles that
+collide (Solid or One Way). Moves follow rotated and scaled
 parents. Controls sit on the screen rectangle, as Godot shows a CanvasLayer. It is drawn
 by the runtime at the display's resolution, so it looks like the board. A 2D or UI scene opens
 in the 2D screen, a 3D one in the 3D screen; Ctrl+F1/F2 switch.

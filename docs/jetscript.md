@@ -236,6 +236,8 @@ directions (`UP` is `(0, -1)`). Methods: `length()`, `length_squared()`, `normal
 `move_toward(v, delta)`, `abs()`, `floor()`, `ceil()`, `round()`, `sign()`, `rotated(angle)`,
 `angle()`, `angle_to(v)`, `angle_to_point(v)`, `orthogonal()`, `aspect()`, `limit_length(len)`,
 `is_zero_approx()`, `is_equal_approx(v)`. Angles are radians, clockwise on the screen.
+`Vector2i(x, y)` is a Vector2 with the parts truncated to whole numbers (cells of a TileMapLayer); `Vector2i.ZERO`
+and the other constants work too.
 
 ### Color
 
@@ -359,6 +361,22 @@ The engine classes form this hierarchy. Properties use Godot names.
   starts on its own.
 - **Camera2D** (extends Node2D): `offset`, `zoom` (Vector2), `enabled`, `make_current()`. The current
   Camera2D shows its position at the screen centre; without one the canvas origin is the top-left corner.
+- **TileMapLayer** (extends Node2D): Godot 4's tile layer, with one atlas source (id 0, the Tile Set image cut
+  into `tile_size` tiles). `set_cell(coords, source_id = -1, atlas_coords = Vector2i(-1, -1), alternative_tile = 0)`
+  (a source or atlas of -1 erases, as in Godot), `erase_cell(coords)`, `clear()`, `get_cell_source_id(coords)` (-1 when
+  empty), `get_cell_atlas_coords(coords)`, `get_cell_alternative_tile(coords)`, `get_used_cells()`,
+  `get_used_cells_by_id(source_id = -1, atlas_coords = Vector2i(-1, -1), alternative_tile = -1)`, `local_to_map(local)`,
+  `map_to_local(coords)` (the cell's centre), `get_surrounding_cells(coords)`, `tile_size`, `collision_enabled`,
+  `collision_layer`, `collision_mask`. The alternative tile is Godot's transform flags:
+  `TileSetAtlasSource.TRANSFORM_FLIP_H`, `TRANSFORM_FLIP_V` and `TRANSFORM_TRANSPOSE`, combined with `|`. Tiles marked
+  in the TileSet tab of the Tiles panel collide like a StaticBody2D (Solid, or One Way: bodies only land on them
+  from above); cells changed from a script collide from the next physics frame.
+
+  ```gdscript
+  $Ground.set_cell(Vector2i(4, 7), 0, Vector2i(2, 0))
+  $Ground.set_cell($Ground.local_to_map(pos), 0, Vector2i(1, 1), TileSetAtlasSource.TRANSFORM_FLIP_H)
+  if $Ground.get_cell_source_id(Vector2i(4, 8)) == -1: $Ground.erase_cell(Vector2i(4, 7))
+  ```
 - **2D physics**: the 3D physics nodes' 2D versions, in canvas pixels with y down. **CollisionObject2D**
   (extends Node2D): `collision_layer`, `collision_mask`. **StaticBody2D**: `friction`, `bounce`.
   **CharacterBody2D**: `velocity` (Vector2), `floor_max_angle`, `move_and_slide()`, `is_on_floor()`,

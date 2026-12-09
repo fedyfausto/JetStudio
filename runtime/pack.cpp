@@ -6,7 +6,7 @@
 // Scripts travel as bytecode so devices only need the VM. Everything is validated again after decoding.
 namespace jetstudio{
     namespace{
-        constexpr uint32_t Magic = 0x5054454a, Version = 22;
+        constexpr uint32_t Magic = 0x5054454a, Version = 23;
 
         struct Writer{
             std::vector<uint8_t> out;
@@ -257,6 +257,14 @@ namespace jetstudio{
                 w.u8(n.lod_bias); w.u8(e.subdivide[0]); w.u8(e.subdivide[1]); w.u8(e.water_at_point ? 1 : 0); w.vec(e.water_point);
                 //version 22
                 w.u16(uint16_t(e.skeleton)); w.str(e.bone_name); w.str(e.library); w.f32(e.default_blend);
+                //version 23: TileMapLayer
+                w.u16(e.tile_size[0]); w.u16(e.tile_size[1]); w.u16(uint16_t(e.cellsX)); w.u16(uint16_t(e.cellsY));
+                w.u16(e.cells ? e.cellsW : 0); w.u16(e.cells ? e.cellsH : 0);
+
+                if(e.cells) for(uint16_t c : *e.cells) w.u16(c);
+
+                w.u8(e.collision_enabled ? 1 : 0); w.u16(uint16_t(e.tileCollision.size()));
+                w.out.insert(w.out.end(), e.tileCollision.begin(), e.tileCollision.end());
                 //AnimationPlayer
                 w.u16(uint16_t(n.more().playerAnimations.size()));
 
@@ -419,6 +427,32 @@ namespace jetstudio{
                 e.skeleton = int16_t(r.u16()); e.bone_name = r.str(80); e.library = r.str(512); e.default_blend = r.f32();
             }
 
+            if(r.version >= 23){
+                e.tile_size[0] = r.u16(); e.tile_size[1] = r.u16(); e.cellsX = int16_t(r.u16()); e.cellsY = int16_t(r.u16());
+                e.cellsW = r.u16(); e.cellsH = r.u16();
+                const size_t cells = size_t(e.cellsW) * e.cellsH;
+
+                if(e.cellsW > MaxTileSide || e.cellsH > MaxTileSide || cells > size_t(MaxTileCells) || !r.take(cells * 2)) r.ok = false;
+                else if(cells){
+                    auto grid = std::make_shared<TileCells>(cells);
+
+                    for(auto& c : *grid) c = r.u16();
+
+                    e.cells = std::move(grid);
+                }
+
+                const uint8_t enabled = r.u8();
+                const uint16_t kinds = r.u16();
+                e.collision_enabled = enabled == 1;
+
+                if(enabled > 1 || kinds > TileIndexMask + 1 || !r.take(kinds)) r.ok = false;
+                else{
+                    e.tileCollision.assign(r.p, r.p + kinds);
+                    r.p += kinds;
+                    r.remaining -= kinds;
+                }
+            }
+
             e.crt = postFlags & 1; e.cel_shading = (postFlags & 2) != 0; e.fxaa = (postFlags & 4) != 0; e.bloom = (postFlags & 8) != 0;
             e.pixelate = (postFlags & 16) != 0; e.chromatic = (postFlags & 32) != 0; e.motion_blur = (postFlags & 64) != 0;
 
@@ -471,7 +505,7 @@ namespace jetstudio{
             n.script = int32_t(r.u32());
             const uint32_t overrides = r.u32();
 
-            if(type > uint8_t(NodeType::BoneAttachment3D) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
+            if(type > uint8_t(NodeType::TileMapLayer) || shape > uint8_t(Shape::Mesh) || shading > uint8_t(Shading::Multiply)
                 || cull > uint8_t(CullMode::Disabled) || draw_order > uint8_t(DrawOrder::OnTop)
                 || background > uint8_t(Background::Panorama) || flags > 127
                 || visible > 1 || current > 1 || overrides > 256){ error = "Invalid node in the package."; return false; }
@@ -522,7 +556,7 @@ namespace jetstudio{
         r.version = r.u32();
 
         if(r.version < 18 || r.version > Version){
-            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 22): export the project again.";
+            error = "Unsupported JETP format (version " + std::to_string(r.version) + ", this Jet Studio reads 18 to 23): export the project again.";
             return false;
         }
 

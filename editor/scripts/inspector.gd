@@ -215,7 +215,7 @@ func _rebuild():
 			if not group.is_empty(): target = _group(section, cls + "/" + group, group)
 
 			for prop in groups[group]:
-				if not Document.propertyVisible(prop, node): continue
+				if prop.get("hidden", false) or not Document.propertyVisible(prop, node): continue
 
 				_propertyRow(target, prop)
 

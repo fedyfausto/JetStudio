@@ -222,6 +222,7 @@ namespace jetstudio{
             case NodeType::AnimationPlayer: return "AnimationPlayer";
             case NodeType::Skeleton3D: return "Skeleton3D";
             case NodeType::BoneAttachment3D: return "BoneAttachment3D";
+            case NodeType::TileMapLayer: return "TileMapLayer";
         }
 
         return "Node";
@@ -254,7 +255,86 @@ namespace jetstudio{
     }
     bool isNode2d(NodeType type){
         return type == NodeType::Node2D || type == NodeType::Sprite2D || type == NodeType::AnimatedSprite2D || type == NodeType::Camera2D
-            || physics::isFlat(type);
+            || type == NodeType::TileMapLayer || physics::isFlat(type);
+    }
+
+    uint16_t tileCellAt(const TileCells* cells, int originX, int originY, int width, int height, int x, int y){
+        x -= originX;
+        y -= originY;
+
+        if(!cells || x < 0 || y < 0 || x >= width || y >= height || cells->size() != size_t(width) * size_t(height)) return EmptyCell;
+
+        return (*cells)[size_t(y) * size_t(width) + size_t(x)];
+    }
+
+    bool NodeExtras::setCell(int x, int y, uint16_t value){
+        if(x < MinMapCoord || y < MinMapCoord || x > MaxMapCoord || y > MaxMapCoord) return false;
+
+        if(cellAt(x, y) == value) return true;
+
+        const bool empty = !cells || !cellsW || !cellsH;
+
+        //erasing outside the grid changes nothing
+        if(value == EmptyCell && (empty || x < cellsX || y < cellsY || x >= cellsX + cellsW || y >= cellsY + cellsH)) return true;
+
+        //inside the grid and drawn by no frame: in place (scripts may set many cells a frame)
+        if(!empty && cells.use_count() == 1 && x >= cellsX && y >= cellsY && x < cellsX + cellsW && y < cellsY + cellsH){
+            const_cast<TileCells&>(*cells)[size_t(y - cellsY) * cellsW + size_t(x - cellsX)] = value;
+            return true;
+        }
+
+        const int x0 = empty ? x : std::min<int>(x, cellsX), y0 = empty ? y : std::min<int>(y, cellsY);
+        const int x1 = empty ? x + 1 : std::max<int>(x + 1, cellsX + cellsW), y1 = empty ? y + 1 : std::max<int>(y + 1, cellsY + cellsH);
+        const int w = x1 - x0, h = y1 - y0;
+
+        if(w > MaxTileSide || h > MaxTileSide || w * h > MaxTileCells) return false;
+
+        //a frame being sent may still draw the old cells: never write into them while they are shared.
+        auto grid = std::make_shared<TileCells>(size_t(w) * size_t(h), EmptyCell);
+
+        if(!empty)
+            for(int row = 0; row < cellsH; ++row)
+                std::copy_n(cells->begin() + ptrdiff_t(row) * cellsW, cellsW, grid->begin() + ptrdiff_t(row + cellsY - y0) * w + (cellsX - x0));
+
+        (*grid)[size_t(y - y0) * size_t(w) + size_t(x - x0)] = value;
+        cells = std::move(grid);
+        cellsX = int16_t(x0);
+        cellsY = int16_t(y0);
+        cellsW = uint16_t(w);
+        cellsH = uint16_t(h);
+        return true;
+    }
+
+    void NodeExtras::trimCells(){
+        if(!cells || !cellsW || !cellsH) return;
+
+        int x0 = cellsW, y0 = cellsH, x1 = -1, y1 = -1;
+
+        for(int y = 0; y < cellsH; ++y)
+            for(int x = 0; x < cellsW; ++x)
+                if((*cells)[size_t(y) * cellsW + size_t(x)] != EmptyCell){
+                    x0 = std::min(x0, x); y0 = std::min(y0, y); x1 = std::max(x1, x); y1 = std::max(y1, y);
+                }
+
+        if(x1 < 0){
+            cells.reset();
+            cellsW = cellsH = 0;
+            return;
+        }
+
+        if(x0 == 0 && y0 == 0 && x1 == cellsW - 1 && y1 == cellsH - 1) return;
+
+        const int w = x1 - x0 + 1, h = y1 - y0 + 1;
+        auto grid = std::make_shared<TileCells>(size_t(w) * size_t(h));
+
+        for(int row = 0; row < h; ++row)
+            std::copy_n(cells->begin() + ptrdiff_t(row + y0) * cellsW + x0, w, grid->begin() + ptrdiff_t(row) * w);
+
+        cells = std::move(grid);
+        cellsX = int16_t(cellsX + x0);
+        cellsY = int16_t(cellsY + y0);
+        cellsW = uint16_t(w);
+        cellsH = uint16_t(h);
     }
     bool isNode3d(NodeType type){
         return type != NodeType::Node && type != NodeType::WorldEnvironment && type != NodeType::Timer
@@ -421,7 +501,7 @@ namespace jetstudio{
 
                 if(!siblings.insert(std::to_string(n.parent) + "/" + n.name).second) return fail("Two sibling nodes have the same name: " + n.name);
 
-                if(uint8_t(n.type) > uint8_t(NodeType::BoneAttachment3D)) return fail("Unsupported node type.");
+                if(uint8_t(n.type) > uint8_t(NodeType::TileMapLayer)) return fail("Unsupported node type.");
 
                 if(n.type == NodeType::Skeleton3D && (n.more().skeleton < -1 || n.more().skeleton >= int(d.skeletons.size())))
                     return fail("Skeleton3D without its model: " + n.name);
@@ -515,6 +595,21 @@ namespace jetstudio{
                         || !parseAnimations(n.more().animations, n.hframes * n.vframes, animations) || !std::isfinite(n.more().speed_scale)
                         || std::abs(n.more().speed_scale) > 100)
                         return fail("Invalid sprite in " + n.name + ".");
+                }
+
+                if(n.type == NodeType::TileMapLayer){
+                    const NodeExtras& e = n.more();
+                    const size_t count = size_t(e.cellsW) * e.cellsH;
+                    bool ok = textureOk(n.texture) && e.tile_size[0] >= 1 && e.tile_size[1] >= 1 && e.tile_size[0] <= MaxTextureSide
+                        && e.tile_size[1] <= MaxTextureSide && e.cellsW <= MaxTileSide && e.cellsH <= MaxTileSide && count <= size_t(MaxTileCells)
+                        && int(e.cellsX) + e.cellsW <= MaxMapCoord + 1 && int(e.cellsY) + e.cellsH <= MaxMapCoord + 1
+                        && (e.cells ? e.cells->size() == count : count == 0) && e.tileCollision.size() <= size_t(TileIndexMask) + 1;
+
+                    for(size_t i = 0; ok && e.cells && i < count; ++i) ok = (*e.cells)[i] == EmptyCell || !((*e.cells)[i] & 0x8000);
+
+                    for(uint8_t c : e.tileCollision) ok = ok && c <= uint8_t(TileCollision::OneWay);
+
+                    if(!ok) return fail("Invalid TileMapLayer: " + n.name + ".");
                 }
 
                 if(n.type == NodeType::Camera2D){
@@ -946,7 +1041,23 @@ namespace jetstudio{
                 collisionObjects_.push_back(body);
         }
 
-        hasPhysics_ = !shapeOwners_.empty();
+        //a TileMapLayer whose tiles collide is a static body of its own (Godot makes one per layer)
+        bool tiles = false;
+
+        for(size_t i = 0; i < nodes_.size(); ++i){
+            const Live& n = nodes_[i];
+
+            if(n.d.type != NodeType::TileMapLayer || n.freed || !n.inTree || !n.d.more().collision_enabled) continue;
+
+            const auto& kinds = n.d.more().tileCollision;
+
+            if(std::none_of(kinds.begin(), kinds.end(), [](uint8_t c){ return c != 0; })) continue;
+
+            tiles = true;
+            collisionObjects_.push_back(int32_t(i));
+        }
+
+        hasPhysics_ = !shapeOwners_.empty() || tiles;
         physics_->built = physics_->valid = false;
     }
 
@@ -2408,6 +2519,8 @@ namespace jetstudio{
 
             if((n.d.type == NodeType::Sprite2D || n.d.type == NodeType::AnimatedSprite2D) && n.worldVisible && n.d.texture >= 0)
                 order.emplace_back(n.canvasZ, int32_t(i));
+            else if(n.d.type == NodeType::TileMapLayer && n.worldVisible && n.d.texture >= 0 && n.d.more().cells && n.d.more().cellsW)
+                order.emplace_back(n.canvasZ, int32_t(i));
         }
 
         std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b){ return a.first < b.first; });
@@ -2421,6 +2534,61 @@ namespace jetstudio{
             for(int p = n.parent; p >= 0 && isNode2d(nodes_[p].d.type); p = nodes_[p].parent) alpha *= std::clamp(nodes_[p].d.alpha, 0.0f, 1.0f);
 
             const auto& t = description_.textures[size_t(d.texture)];
+
+            if(d.type == NodeType::TileMapLayer){
+                const NodeExtras& e = d.more();
+                const int tw = e.tile_size[0], th = e.tile_size[1];
+
+                if(alpha <= 0 || t.width < tw || t.height < th) continue;
+
+                OverlayItem item;
+                item.type = NodeType::TileMapLayer;
+                item.id = d.id;
+                item.texture = &t;
+                item.tint = d.color;
+                item.alpha = uint8_t(std::lround(alpha * 255));
+                item.blend = d.blend_mode;
+                item.frameW = tw;
+                item.frameH = th;
+                item.cells = e.cells;
+                item.cellsW = e.cellsW;
+                item.cellsH = e.cellsH;
+                item.atlasColumns = uint16_t(t.width / tw);
+                //the grid's corners on the screen, from its top-left cell; each screen pixel finds its layer pixel through the inverse map.
+                const float gw = float(e.cellsW) * tw, gh = float(e.cellsH) * th;
+                const float left = float(e.cellsX) * tw, top = float(e.cellsY) * th;
+                const Vec3 a = screen(n, left, top), b = screen(n, left + gw, top), c = screen(n, left, top + gh);
+                const Vec3 across = b - a, down = c - a;
+                const float det = across.x * down.y - down.x * across.y;
+
+                if(!a.finite() || !b.finite() || !c.finite() || std::abs(det) < 1e-6f) continue;
+
+                const float m[4] = {down.y * gw / det, -down.x * gw / det, -across.y * gh / det, across.x * gh / det};
+
+                if(std::max({std::abs(m[0]), std::abs(m[1]), std::abs(m[2]), std::abs(m[3])}) >= 32767) continue;
+
+                item.ux = int32_t(std::lround(m[0] * 65536));
+                item.uy = int32_t(std::lround(m[1] * 65536));
+                item.vx = int32_t(std::lround(m[2] * 65536));
+                item.vy = int32_t(std::lround(m[3] * 65536));
+                item.u0 = int64_t(std::llround((double(m[0]) * (0.5 - a.x) + double(m[1]) * (0.5 - a.y)) * 65536));
+                item.v0 = int64_t(std::llround((double(m[2]) * (0.5 - a.x) + double(m[3]) * (0.5 - a.y)) * 65536));
+                item.affine = true;
+                const Vec3 corner = b + down;
+                const float x0 = std::min({a.x, b.x, c.x, corner.x}), x1 = std::max({a.x, b.x, c.x, corner.x});
+                const float y0 = std::min({a.y, b.y, c.y, corner.y}), y1 = std::max({a.y, b.y, c.y, corner.y});
+                //only the part on the screen: a large map stays a small item
+                item.x = std::max(0, screenPixel(std::floor(x0)));
+                item.y = std::max(0, screenPixel(std::floor(y0)));
+                item.w = std::min(width_, screenPixel(std::ceil(x1))) - item.x;
+                item.h = std::min(height_, screenPixel(std::ceil(y1))) - item.y;
+
+                if(item.w <= 0 || item.h <= 0) continue;
+
+                overlay_.push_back(std::move(item));
+                continue;
+            }
+
             const int stored = t.width / d.hframes, storedH = t.height / d.vframes;
 
             if(alpha <= 0 || stored <= 0 || storedH <= 0) continue;
@@ -2865,6 +3033,65 @@ namespace jetstudio{
                     for(int x = x0; x < x1; ++x, u += it.ux, v += it.vx)
                         if(u >= 0 && u < uw && v >= 0 && v < vh) draw(x, int(u >> 16), int(v >> 16));
                 }
+            } else if(it.type == NodeType::TileMapLayer){
+                const auto& t = *it.texture;
+                const uint8_t* indices = t.palette.empty() ? nullptr : t.indexData();
+                const size_t colors = t.palette.size();
+                const TileCells& cells = *it.cells;
+                const int tw = it.frameW, th = it.frameH, columns = std::max<int>(1, it.atlasColumns);
+                const int rows = t.height / th;
+                int64_t u = int64_t(it.ux) * x0 + int64_t(it.uy) * y + it.u0;
+                int64_t v = int64_t(it.vx) * x0 + int64_t(it.vy) * y + it.v0;
+                const int64_t uw = int64_t(it.cellsW) * tw << 16, vh = int64_t(it.cellsH) * th << 16;
+                //the cell under the last pixel, kept while the row stays on it
+                int lastCol = -1, lastRow = -1;
+                uint16_t cell = EmptyCell;
+                int atlasX = 0, atlasY = 0;
+
+                for(int x = x0; x < x1; ++x, u += it.ux, v += it.vx){
+                    if(u < 0 || u >= uw || v < 0 || v >= vh) continue;
+
+                    const int px = int(u >> 16), py = int(v >> 16);
+                    const int col = px / tw, row = py / th;
+
+                    if(col != lastCol || row != lastRow){
+                        lastCol = col;
+                        lastRow = row;
+                        cell = cells[size_t(row) * it.cellsW + size_t(col)];
+                        const int tile = cell & TileIndexMask;
+
+                        //a tile past the atlas (a smaller texture since) draws nothing
+                        if(cell != EmptyCell && tile / columns >= rows) cell = EmptyCell;
+
+                        atlasX = (tile % columns) * tw;
+                        atlasY = (tile / columns) * th;
+                    }
+
+                    if(cell == EmptyCell) continue;
+
+                    int tu = px - col * tw, tv = py - row * th;
+
+                    //Godot's alternative tiles, as its TileMapLayer draws them: the flips mirror the cell, then transpose
+                    //swaps the texture's axes (flip H + transpose turns a tile left, flip V + transpose right)
+                    if(cell & TileFlipH) tu = tw - 1 - tu;
+
+                    if(cell & TileFlipV) tv = th - 1 - tv;
+
+                    if(cell & TileTranspose){ const int swap = tu; tu = tv * tw / th; tv = swap * th / tw; }
+
+                    const size_t i = size_t(atlasY + tv) * t.width + size_t(atlasX + tu);
+                    size_t entry = indices ? size_t(indices[i]) + t.paletteOffset : 0;
+
+                    if(entry >= colors) entry -= colors;
+
+                    uint16_t c = indices ? t.palette[entry] : t.pixels[i];
+
+                    if(t.has_alpha && c == t.alphaColor) continue;
+
+                    if(it.tint != 0xffffff) c = tint565(c, it.tint);
+
+                    put(x, c, it.alpha);
+                }
             } else if(it.type == NodeType::TextureRect){
                 //nearest sampling, modulate tints.
                 const auto& t = *it.texture;
@@ -2949,7 +3176,7 @@ namespace jetstudio{
         //the 2D view moved and zoomed them: as drawn, topmost first.
         if(canvasOverride()){
             for(auto it = overlay_.rbegin(); it != overlay_.rend(); ++it)
-                if(x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h) return int(it->id);
+                if(it->type != NodeType::DirectionalLight3D && overlayCovers(*it, x, y)) return int(it->id);
 
             return -1;
         }
@@ -2986,11 +3213,26 @@ namespace jetstudio{
             if(x >= p.x && y >= p.y && x < p.x + w && y < p.y + h) return int(d.id);
         }
 
-        //then the 2D sprites as last drawn, topmost first (rotated ones by their bounds).
+        //then the 2D sprites as last drawn, topmost first (rotated ones by their bounds), and tile layers where they have tiles.
         for(auto it = overlay_.rbegin(); it != overlay_.rend(); ++it)
-            if(it->type == NodeType::Sprite2D && x >= it->x && y >= it->y && x < it->x + it->w && y < it->y + it->h) return int(it->id);
+            if((it->type == NodeType::Sprite2D || it->type == NodeType::TileMapLayer) && overlayCovers(*it, x, y)) return int(it->id);
 
         return -1;
+    }
+
+    bool overlayCovers(const OverlayItem& it, int x, int y){
+        if(x < it.x || y < it.y || x >= it.x + it.w || y >= it.y + it.h) return false;
+
+        if(it.type != NodeType::TileMapLayer) return true;
+
+        if(!it.cells || it.frameW <= 0 || it.frameH <= 0) return false;
+
+        const int64_t u = int64_t(it.ux) * x + int64_t(it.uy) * y + it.u0, v = int64_t(it.vx) * x + int64_t(it.vy) * y + it.v0;
+
+        if(u < 0 || v < 0 || u >= (int64_t(it.cellsW) * it.frameW << 16) || v >= (int64_t(it.cellsH) * it.frameH << 16)) return false;
+
+        const size_t col = size_t((u >> 16) / it.frameW), row = size_t((v >> 16) / it.frameH);
+        return (*it.cells)[row * it.cellsW + col] != EmptyCell;
     }
 
     size_t MemoryReport::largestScene() const{
@@ -3008,7 +3250,7 @@ namespace jetstudio{
         constexpr size_t ObjectBytes = 188 + Block, MaterialBytes = 32 + Block, TextureBytes = 44 + Block, InstanceBytes = 68 + Block;
         constexpr size_t VertexBytes = 36, TriangleBytes = 16, QueueBytesPerTriangle = 129;
         constexpr size_t ParticleBytes = 40, EmitterBytes = 16 + Block, DrawerBytes = MaxParticles * 36 + 12 + Block;
-        constexpr size_t OverlayBytes = 104, AssetBytes = 72;
+        constexpr size_t OverlayBytes = 116, AssetBytes = 72, ShapeBytes = 260;
         // The runtime, Jet's scene and rasteriser state and the VM before any content (fitted to a Nucleo-F746ZG's free heap).
         constexpr size_t EngineBytes = 26 * 1024;
     }
@@ -3060,6 +3302,11 @@ namespace jetstudio{
                 if(n.script >= 0 && size_t(n.script) < instanceBytes.size()) e.nodes += instanceBytes[size_t(n.script)];
 
                 if(is_control(n.type) || n.type == NodeType::Sprite2D || n.type == NodeType::AnimatedSprite2D) e.nodes += OverlayBytes;
+
+                //its cells, and the collision rectangles made from them (about one per row of solid tiles)
+                if(n.type == NodeType::TileMapLayer)
+                    e.nodes += OverlayBytes + size_t(n.more().cellsW) * n.more().cellsH * 2 + n.more().tileCollision.size() + Block
+                        + (n.more().collision_enabled && !n.more().tileCollision.empty() ? size_t(n.more().cellsH) * ShapeBytes : 0);
 
                 if(n.type == NodeType::CPUParticles3D){
                     e.particles += EmitterBytes + size_t(n.more().amount) * ParticleBytes;
