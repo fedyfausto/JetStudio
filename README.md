@@ -30,6 +30,8 @@ firmware.
     <td align="center"><a href="https://www.youtube.com/watch?v=Qyh9KQlXAAA"><img src="https://img.youtube.com/vi/Qyh9KQlXAAA/mqdefault.jpg" width="240" alt="Physics demo"></a><br>Physics demo</td>
     <td align="center"><a href="https://www.youtube.com/watch?v=o8o237eqnMw"><img src="https://img.youtube.com/vi/o8o237eqnMw/mqdefault.jpg" width="240" alt="JetRun demo"></a><br>JetRun</td>
     <td align="center"><a href="https://www.youtube.com/watch?v=085BnOyN1vA"><img src="https://img.youtube.com/vi/085BnOyN1vA/mqdefault.jpg" width="240" alt="Jet Blaster demo"></a><br>Jet Blaster</td>
+<td align="center"><a href="https://www.youtube.com/watch?v=21En-xPsyys"><img src="https://img.youtube.com/vi/21En-xPsyys/mqdefault.jpg" width="240" alt="Jet Skeleton Animation demo"></a><br>Jet Skeleton Animation</td>
+
   </tr>
 </table>
 <!-- markdownlint-enable MD033 -->
